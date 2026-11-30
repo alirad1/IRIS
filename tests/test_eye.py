@@ -1,0 +1,161 @@
+"""Camera-on-arm controller, simulated end to end with the real motion limits."""
+from __future__ import annotations
+
+import math
+import tempfile
+import unittest
+from collections import deque
+from pathlib import Path
+
+import numpy as np
+
+from iris.eye.servo_logic import EyeModel, EyeServo, PosHistory, measure_shift, solve_step
+from iris.motor.core import MotionController
+from tests.helpers import wide_cfg
+
+AIM = (320.0, 240.0)
+# True picture motion per degree for j0, pair, j3, j4 (j3 only rolls the image).
+J_TRUE = np.array([[6.0, -1.0, 0.0, 5.0],
+                   [1.0, 7.0, 0.0, -4.0]])
+
+
+def rot(J, deg):
+    a = math.radians(deg)
+    R = np.array([[math.cos(a), -math.sin(a)], [math.sin(a), math.cos(a)]])
+    return R @ J
+
+
+def simulate(J_est, hand_start=(470.0, 330.0), seconds=10.0, fps=17.0, latency=0.15,
+             hand_motion=None, use=(0, 1, 3)):
+    """Returns the pixel error over time and the final controller state."""
+    cfg = wide_cfg(speed=10.0, accel=40.0)
+    ctl = MotionController(cfg)
+    ctl.reset_to_home(0.0)
+    model = EyeModel(np.array(J_est, dtype=float), list(use), AIM, (640, 480))
+    servo = EyeServo(model, ctl.limits, ctl.pos, latency_s=latency)
+    hist = PosHistory()
+    q0 = list(ctl.pos)
+    e0 = np.array(hand_start) - np.array(AIM)
+
+    def hand_px(t, q):
+        world = e0 + (hand_motion(t) if hand_motion else 0)
+        return np.array(AIM) + world + J_TRUE @ (np.array(q) - np.array(q0))
+
+    dt = 0.02
+    t, next_cap = 0.0, 0.0
+    pending = deque()          # frames in flight: (deliver_time, hand pixel at capture)
+    errs, states = [], []
+    while t < seconds:
+        t += dt
+        ctl.step(t)
+        hist.add(t, ctl.pos)
+        if t >= next_cap:
+            pending.append((t + latency, hand_px(t, ctl.pos)))
+            next_cap += 1.0 / fps
+        while pending and pending[0][0] <= t:
+            _, px = pending.popleft()
+            d = servo.update(tuple(px), t, hist)
+            states.append(d.state)
+            if d.kind == "target":
+                ctl.set_target(d.targets, t)
+            elif d.kind == "hold":
+                ctl.hold()
+        errs.append(hand_px(t, ctl.pos) - np.array(AIM))
+    return np.array(errs), states, ctl
+
+
+class Convergence(unittest.TestCase):
+    def check(self, J_est, label):
+        errs, states, ctl = simulate(J_est)
+        final = np.hypot(*errs[-1])
+        self.assertLess(final, 35.0, f"{label}: did not centre (final error {final:.1f} px)")
+        # No oscillation: projected on the starting error direction, the error
+        # may cross zero at most once and never swing back past the deadband.
+        d0 = errs[0] / np.linalg.norm(errs[0])
+        proj = errs @ d0
+        self.assertGreater(proj.min(), -35.0, f"{label}: overshot by {-proj.min():.1f} px")
+        crossings = np.sum(np.diff(np.sign(proj[np.abs(proj) > 12])) != 0)
+        self.assertLessEqual(crossings, 1, f"{label}: oscillated ({crossings} crossings)")
+        # The joint the picture can't see (j3) is never moved.
+        self.assertEqual(ctl.pos[2], 0.0)
+        return errs
+
+    def test_exact_calibration(self):
+        self.check(J_TRUE, "exact")
+
+    def test_calibration_too_small(self):
+        self.check(J_TRUE * 0.6, "J x0.6")
+
+    def test_calibration_too_big(self):
+        self.check(J_TRUE * 1.5, "J x1.5")
+
+    def test_calibration_rotated(self):
+        self.check(rot(J_TRUE, 15), "rotated 15 deg")
+
+    def test_stays_still_once_centred(self):
+        errs, states, ctl = simulate(J_TRUE, seconds=12)
+        self.assertEqual(states[-1], "CENTERED")
+        # Last 3 s: no motion at all.
+        self.assertLess(np.ptp(errs[-150:, 0]) + np.ptp(errs[-150:, 1]), 1e-6)
+
+    def test_follows_a_slow_moving_hand(self):
+        move = lambda t: np.array([30.0 * math.sin(t / 2.0), 20.0 * math.sin(t / 3.0)])
+        errs, states, _ = simulate(J_TRUE, hand_start=AIM, seconds=20, hand_motion=move)
+        self.assertLess(np.max(np.hypot(errs[:, 0], errs[:, 1])), 60.0)
+
+
+class Pieces(unittest.TestCase):
+    def test_solve_step_moves_picture_by_minus_error(self):
+        dq = solve_step(J_TRUE, [0, 1, 3], (60.0, -30.0), damping=1e-6)
+        np.testing.assert_allclose(J_TRUE @ dq, [-60.0, 30.0], atol=1e-3)
+        self.assertEqual(dq[2], 0.0)
+
+    def test_lost_hand_grace_then_hold_then_resume(self):
+        hist = PosHistory()
+        hist.add(0.0, [0, 0, 0, 0])
+        s = EyeServo(EyeModel(J_TRUE, [0, 1, 3], AIM, (640, 480)),
+                     [(-90, 90)] * 4, [0, 0, 0, 0])
+        self.assertEqual(s.update((500, 300), 0.0, hist).kind, "target")
+        self.assertEqual(s.update(None, 0.2, hist).kind, "target")
+        self.assertEqual(s.update(None, 0.6, hist).kind, "hold")
+        self.assertEqual(s.update(None, 0.7, hist).kind, "none")
+        hist.add(0.8, [3, 1, 0, 2])
+        d = s.update((330, 245), 0.8, hist)   # back, already near the centre
+        self.assertEqual(d.kind, "target")
+        self.assertEqual(d.targets, [3, 1, 0, 2])  # resumes from where the arm is
+
+    def test_limits_respected(self):
+        hist = PosHistory()
+        hist.add(0.0, [0, 0, 0, 0])
+        s = EyeServo(EyeModel(J_TRUE, [0, 1, 3], AIM, (640, 480)),
+                     [(-1, 1)] * 4, [0, 0, 0, 0])
+        d = s.update((640, 480), 0.0, hist)
+        self.assertEqual(d.state, "AT LIMIT")
+        self.assertTrue(all(-1 <= x <= 1 for x in d.targets))
+
+    def test_measure_shift_on_texture(self):
+        rng = np.random.default_rng(0)
+        base = (rng.random((520, 700)) * 255).astype(np.uint8)
+        import cv2
+        base = cv2.GaussianBlur(base, (5, 5), 0)
+        a = base[20:500, 30:670]
+        b = base[20 - 9:500 - 9, 30 + 14:670 + 14]   # scene moved by (-14, +9)
+        dx, dy, conf = measure_shift(a, b)
+        self.assertAlmostEqual(dx, -14, delta=0.5)
+        self.assertAlmostEqual(dy, 9, delta=0.5)
+        self.assertGreater(conf, 0.2)
+
+    def test_model_save_load(self):
+        m = EyeModel(J_TRUE, [0, 1, 3], AIM, (640, 480), "abc")
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "eye.json"
+            m.save(p)
+            m2 = EyeModel.load(p, expect_config="abc")
+            np.testing.assert_allclose(m2.J, J_TRUE)
+            self.assertEqual(m2.use, [0, 1, 3])
+            with self.assertRaises(ValueError):
+                EyeModel.load(p, expect_config="other")
+
+
+if __name__ == "__main__":
+    unittest.main()

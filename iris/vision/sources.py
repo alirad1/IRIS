@@ -53,5 +53,65 @@ class OpenCVSource:
         self._cap.release()
 
 
+class LatestFrame:
+    """Reads a source in a background thread and keeps only the newest frame, so
+    a slow consumer never works on stale, buffered frames.
+
+    get(after_seq) waits for a frame newer than after_seq and returns
+    (frame, t_received, seq). Raises ConnectionError if the source died."""
+
+    def __init__(self, source) -> None:
+        import threading
+        import time as _time
+
+        self._time = _time
+        self.source = source
+        self._cv = threading.Condition()
+        self._frame = None
+        self._t = 0.0
+        self._seq = 0
+        self._error: Exception | None = None
+        self._stop = False
+        self._thread = threading.Thread(target=self._run, daemon=True)
+        self._thread.start()
+
+    def _run(self) -> None:
+        while not self._stop:
+            try:
+                f = self.source.read()
+            except Exception as e:  # noqa: BLE001 - handed to the consumer
+                with self._cv:
+                    self._error = e
+                    self._cv.notify_all()
+                return
+            with self._cv:
+                self._frame, self._t, self._seq = f, self._time.monotonic(), self._seq + 1
+                self._cv.notify_all()
+
+    def get(self, after_seq: int = 0, timeout_s: float = 5.0):
+        with self._cv:
+            ok = self._cv.wait_for(lambda: self._seq > after_seq or self._error is not None,
+                                   timeout=timeout_s)
+            if self._error is not None:
+                raise ConnectionError(str(self._error))
+            if not ok:
+                raise ConnectionError("no frame within timeout")
+            return self._frame, self._t, self._seq
+
+    def fresh(self, settle_s: float = 0.0, timeout_s: float = 5.0):
+        """A frame captured after this call (plus settle_s), never a buffered one."""
+        with self._cv:
+            seq = self._seq
+        if settle_s:
+            self._time.sleep(settle_s)
+            with self._cv:
+                seq = self._seq
+        return self.get(seq, timeout_s)
+
+    def close(self) -> None:
+        self._stop = True
+        self.source.close()
+
+
 # Later, to run vision on the Pi: a PicameraSource whose read() returns
 # Picamera2.capture_array("main"), with no other change to vision code.

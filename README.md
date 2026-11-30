@@ -68,7 +68,26 @@ This copies `iris/`, `config/`, `tests/` and the README into `~/IRIS` on the Pi.
 
 `camera.source` in `config/iris.json` picks the camera: `"usb"` uses any UVC webcam at `/dev/video<usb_device>` (currently the Arducam 5MP OV5648, 95°, on the arm below j4), and `"csi"` uses the ribbon camera. The Arducam lowers its frame rate in dim light (about 17 fps in a normal room) and speeds up toward 30 fps with more light. Leave its exposure on auto: its manual exposure gives a black picture.
 
-The camera now moves with the arm, so the fixed-camera tools `aim_calibrate` and `follow` don't apply to it. They need a "keep the hand centred" mode instead.
+The camera now moves with the arm, so the fixed-camera tools `aim_calibrate` and `follow` don't apply to it. Use the camera-on-arm tools below instead.
+
+## Follow mode with the camera on the arm
+
+1. **j3 home first.** The motor service snaps every joint to home, so j3's home must be the angle where the camera faces the way you want. Set it once in the calibration tool: `3`, jog with `a`/`d`, `z`, `S`, `q`. Then run `scripts\pull_config.ps1` on the PC.
+2. **Pi:** `bash ~/IRIS/scripts/run_pi.sh`. The servos snap to home.
+3. **Measure the joints (moves the arm).** Each joint moves 3° and back, one at a time, while the tool measures how the picture shifts. Keep the view still, with no hands in it. This saves `config/eye.json`.
+   ```powershell
+   .venv\Scripts\python -m iris.tools.eye_calibrate
+   ```
+   It uses j0, pair and j4 by default; add j3 with `--joints j0,pair,j3,j4`.
+4. **Follow.** Use `--preview` first, which moves nothing:
+   ```powershell
+   .venv\Scripts\python -m iris.tools.eye_follow --preview
+   .venv\Scripts\python -m iris.tools.eye_follow
+   ```
+   - It moves the joints so your hand sits on the cross in the middle of the picture.
+   - The status line shows TRACKING, CENTERED (close enough, holding still), AT LIMIT, LOST (holding) or PAUSED.
+   - `space` pauses, `q` quits, and clicking sets the aim point (for when a light is mounted).
+   - Tuning: `--gain` (default 0.7; lower is gentler) and `--deadband` (default 35 px; how far off before it corrects).
 
 ## Phase 3: aim calibration and follow mode (fixed camera)
 
