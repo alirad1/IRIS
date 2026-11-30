@@ -66,7 +66,7 @@ def main(argv=None) -> int:
     motor = connect_checked(args.motor_host or host, cfg.motor.udp_port)
     st = motor.last
     goal = list(st["pos"])
-    limits = [(j.min, j.max) for j in cfg.joints]
+    limits = [tuple(x) for x in st["limits"]]  # the Pi's limits are the ones that count
 
     points = []
     try:

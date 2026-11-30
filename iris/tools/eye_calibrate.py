@@ -80,7 +80,7 @@ def main(argv=None) -> int:
               f"with {STEP_DEG:g} deg moves. Keep the view still.\n", flush=True)
         for i in idx:
             name = JOINT_NAMES[i]
-            lo, hi = cfg.joints[i].min, cfg.joints[i].max
+            lo, hi = motor.last["limits"][i]  # the Pi's limits are the ones that count
             d = STEP_DEG if start[i] + STEP_DEG <= hi else -STEP_DEG
             if not lo <= start[i] + d <= hi:
                 raise Fail(f"{name} has no room for a {STEP_DEG} deg move inside its limits")

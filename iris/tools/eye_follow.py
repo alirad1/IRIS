@@ -58,6 +58,7 @@ def main(argv=None) -> int:
     else:
         motor = connect_checked(args.motor_host or host, cfg.motor.udp_port)
         start = list(motor.last["pos"])
+        limits = [tuple(x) for x in motor.last["limits"]]  # the Pi's limits count
     servo = EyeServo(model, limits, start, gain=args.gain,
                      inner_px=min(12.0, args.deadband / 2), outer_px=args.deadband)
     hist = PosHistory()

@@ -50,9 +50,10 @@ def main(argv=None) -> int:
     host = pihost.resolve(args.host)
     aim = mapping.load(args.map, expect_config=config_mod.fingerprint())
     limits = [(j.min, j.max) for j in cfg.joints]
-    follower = Follower(aim, limits, deadband_px=args.deadband)
-
     motor = None if args.preview else connect_checked(args.motor_host or host, cfg.motor.udp_port)
+    if motor is not None:
+        limits = [tuple(x) for x in motor.last["limits"]]  # the Pi's limits count
+    follower = Follower(aim, limits, deadband_px=args.deadband)
     src = OpenCVSource(args.source) if args.source else TcpJpegSource(host, cfg.camera.tcp_port)
     tracker = HandTracker()
     t0 = time.monotonic()
