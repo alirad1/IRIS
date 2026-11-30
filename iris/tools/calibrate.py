@@ -25,7 +25,7 @@ from typing import List, Optional
 from iris import config as config_mod
 from iris import protocol
 from iris.config import JOINT_NAMES, REPO_ROOT, ConfigError
-from iris.tools.jog import Abort, Stopped, request, servo_text
+from iris.tools.motor_client import Abort, Stopped, request, servo_text
 
 MARGIN_DEG = 3.0
 # The service rejects targets more than 3 deg from the position in calibration

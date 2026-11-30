@@ -6,8 +6,8 @@
 Needs the Pi running the camera streamer and the motor service in normal mode
 (bash ~/IRIS/scripts/run_pi.sh) and config/eye.json from eye_calibrate.
 
-Keys: space = pause/resume (pause holds), q = quit (arm holds),
-      click = set the aim point there (where the light lands, once there is one).
+Keys: space = pause/resume (pause holds), q = quit (arm holds).
+The aim point is the centre of the picture.
 """
 from __future__ import annotations
 
@@ -20,13 +20,13 @@ import cv2
 from iris import config as config_mod
 from iris import pihost
 from iris.config import JOINT_NAMES
-from iris.aim.follow_logic import OneEuro
 from iris.eye.servo_logic import DEFAULT_EYE_PATH, EyeModel, EyeServo, PosHistory
 from iris.tools.motor_client import connect_checked
+from iris.vision.filters import OneEuro
 from iris.vision.hand import HandTracker
 from iris.vision.sources import LatestFrame, TcpJpegSource
 
-WIN = "IRIS eye follow (space pause, q quit, click = aim point)"
+WIN = "IRIS follow (space pause, q quit)"
 COLORS = {"TRACKING": (80, 220, 80), "CENTERED": (230, 200, 60), "AT LIMIT": (0, 165, 255),
           "LOST": (60, 60, 230), "PAUSED": (200, 200, 200)}
 
@@ -49,7 +49,11 @@ def main(argv=None) -> int:
 
     cfg = config_mod.load()
     host = pihost.resolve(args.host)
-    model = EyeModel.load(args.eye, expect_config=config_mod.fingerprint())
+    try:
+        model = EyeModel.load(args.eye, expect_config=config_mod.fingerprint())
+    except ValueError as e:
+        print(e)
+        return 1
     limits = [(j.min, j.max) for j in cfg.joints]
 
     motor = None
@@ -67,11 +71,6 @@ def main(argv=None) -> int:
 
     cam = LatestFrame(TcpJpegSource(host, cfg.camera.tcp_port))
     tracker = HandTracker()
-    clicks = []
-    if not args.no_window:
-        cv2.namedWindow(WIN)
-        cv2.setMouseCallback(WIN, lambda ev, x, y, *_: clicks.append((x, y))
-                             if ev == cv2.EVENT_LBUTTONDOWN else None)
     t0 = time.monotonic()
     seq, n, counts, paused, msg = 0, 0, {}, False, ""
     print(("PREVIEW: no motor commands. " if args.preview else "")
@@ -101,11 +100,6 @@ def main(argv=None) -> int:
             n += 1
 
             if not args.no_window:
-                for (x, y) in clicks:
-                    model.aim_px = (float(x), float(y))
-                    model.save(args.eye)
-                    msg = f"aim point set to ({x}, {y}) and saved"
-                clicks.clear()
                 v = frame.copy()
                 ax, ay = int(model.aim_px[0]), int(model.aim_px[1])
                 col = COLORS.get(d.state, (255, 255, 255))

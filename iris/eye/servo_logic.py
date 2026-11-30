@@ -1,10 +1,9 @@
 """Camera on the arm: move the joints so the hand stays at the aim pixel.
 
 Pure logic, unit tested in simulation. Pieces:
-  * measure_shift: how far the whole scene moved between two frames (phase
-    correlation), used to measure what each joint does to the picture.
   * Jacobian J (2 x 4, pixels per degree): column i = how the picture moves when
-    joint i turns +1 degree. Measured by tools/eye_calibrate.
+    joint i turns +1 degree. fit_jacobian computes it from clicks on a fixed mark
+    taken at different arm poses (tools/eye_calibrate).
   * EyeServo: hand pixel -> joint goal. Each frame it solves "which small joint
     move brings the hand to the aim pixel" (damped least squares on J), scales
     it by a gain, and adds it to the joint angles AT THE TIME THE FRAME WAS
@@ -29,20 +28,55 @@ from iris.config import JOINT_NAMES, REPO_ROOT
 DEFAULT_EYE_PATH = REPO_ROOT / "config" / "eye.json"
 
 
-# ---- measuring the picture motion ------------------------------------------
+# ---- manual calibration: fit J from clicks on a fixed mark -------------------
 
-def measure_shift(frame_a, frame_b) -> Tuple[float, float, float]:
-    """(dx, dy, confidence): how far the scene moved from frame_a to frame_b, in pixels."""
-    import cv2
+MIN_JOINT_RANGE_DEG = 3.0
 
-    def prep(f):
-        g = cv2.cvtColor(f, cv2.COLOR_BGR2GRAY) if f.ndim == 3 else f
-        return np.float32(g)
 
-    a, b = prep(frame_a), prep(frame_b)
-    win = cv2.createHanningWindow(a.shape[::-1], cv2.CV_32F)
-    (dx, dy), resp = cv2.phaseCorrelate(a, b, win)
-    return float(dx), float(dy), float(resp)
+@dataclass
+class Fit:
+    J: np.ndarray            # 2 x 4 px per degree (0 for joints not varied)
+    use: List[int]           # joints that were varied enough to measure
+    p0: np.ndarray           # where the mark appears at pose q_ref
+    q_ref: np.ndarray        # mean pose of the clicks
+    rms_px: float            # how far the clicks are from the fitted model
+    resid_px: List[float]    # per click
+
+    def predict(self, pose: Sequence[float]) -> Tuple[float, float]:
+        """Where the mark should appear in the picture with the arm at `pose`."""
+        p = self.p0 + self.J @ (np.asarray(pose, dtype=float) - self.q_ref)
+        return float(p[0]), float(p[1])
+
+
+def fit_jacobian(clicks: Sequence[Tuple[Sequence[float], Sequence[float]]]) -> Fit:
+    """clicks: (pixel of the mark, arm pose when clicked). The mark must not move.
+
+    Model: pixel = p0 + J (pose - q_ref), solved by least squares per image axis.
+    Raises ValueError with a plain reason when there isn't enough to fit yet."""
+    if len(clicks) < 3:
+        raise ValueError("click the mark at least 3 times, from different arm poses")
+    P = np.array([c[0] for c in clicks], dtype=float)
+    Q = np.array([c[1] for c in clicks], dtype=float)
+    ranges = Q.max(axis=0) - Q.min(axis=0)
+    use = [i for i in range(Q.shape[1]) if ranges[i] >= MIN_JOINT_RANGE_DEG]
+    if len(use) < 2:
+        raise ValueError(f"vary at least 2 joints by {MIN_JOINT_RANGE_DEG:g}+ deg between clicks")
+    k = len(use)
+    if len(clicks) < k + 3:
+        raise ValueError(f"need at least {k + 3} clicks for {k} joints ({len(clicks)} so far)")
+    q_ref = Q.mean(axis=0)
+    A = np.hstack([np.ones((len(clicks), 1)), Q[:, use] - q_ref[use]])
+    if np.linalg.matrix_rank(A) < k + 1:
+        raise ValueError("the joints were always moved together; vary them separately")
+    sol, *_ = np.linalg.lstsq(A, P, rcond=None)            # (1+k) x 2
+    J = np.zeros((2, Q.shape[1]))
+    J[:, use] = sol[1:].T
+    s = np.linalg.svd(J[:, use], compute_uv=False)
+    if s[0] < 0.5 or s[-1] < 0.25 * s[0]:
+        raise ValueError("these joints all move the picture the same way, so they can't "
+                         "steer both left/right and up/down; vary another joint")
+    resid = np.hypot(*(P - A @ sol).T)
+    return Fit(J, use, sol[0], q_ref, float(np.sqrt(np.mean(resid ** 2))), resid.tolist())
 
 
 # ---- the calibration file ---------------------------------------------------
@@ -73,6 +107,9 @@ class EyeModel:
 
     @staticmethod
     def load(path: Path = DEFAULT_EYE_PATH, expect_config: Optional[str] = None) -> "EyeModel":
+        if not Path(path).exists():
+            raise ValueError(f"{path} doesn't exist yet. Run the calibration first:\n"
+                             "  .venv\\Scripts\\python -m iris.tools.eye_calibrate")
         d = json.loads(Path(path).read_text(encoding="utf-8"))
         if expect_config is not None and d.get("config") != expect_config:
             raise ValueError("eye.json was measured with different servo settings "

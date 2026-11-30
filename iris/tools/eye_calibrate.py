@@ -1,14 +1,19 @@
-"""PC: measure what each joint does to the arm camera's picture. MOVES THE ARM.
+"""PC: manual calibration for the camera on the arm. You drive; it measures.
 
-    .venv\\Scripts\\python -m iris.tools.eye_calibrate                  # j0, pair, j4
-    .venv\\Scripts\\python -m iris.tools.eye_calibrate --joints j0,pair,j3,j4
+    .venv\\Scripts\\python -m iris.tools.eye_calibrate
 
 Needs the Pi running the camera streamer and the motor service in normal mode
-(bash ~/IRIS/scripts/run_pi.sh). For each joint, one at a time, it moves 3
-degrees, measures how far the scene shifted in the picture, and moves back.
-Keep the view still while it runs: no hands or people moving in it, and point
-the camera at something with texture (floor, table with objects), not a blank wall.
-Saves config/eye.json, which eye_follow uses.
+(bash ~/IRIS/scripts/run_pi.sh).
+
+1. Put a small mark that won't move on the table (tape, a coin) where the camera sees it.
+2. Click the mark. Jog the arm somewhere else, click the mark again. Repeat about
+   10 times, changing every joint you want it to steer with (j0, pair, j4...).
+3. The panel shows the fit error. Below ~8 px is good.
+4. Check: the yellow circle is where it predicts the mark is. Jog around; it
+   should stay on the mark. If it does, press S to save config/eye.json.
+
+Keys: 1-4 joint, a/d jog, w/s step size, space stop, h home,
+      click = "the mark is here", u undo, c clear (twice), S save, q quit.
 """
 from __future__ import annotations
 
@@ -16,125 +21,191 @@ import argparse
 import sys
 import time
 
+import cv2
 import numpy as np
 
 from iris import config as config_mod
 from iris import pihost
 from iris.config import JOINT_NAMES
-from iris.eye.servo_logic import DEFAULT_EYE_PATH, EyeModel, measure_shift
+from iris.eye.servo_logic import DEFAULT_EYE_PATH, EyeModel, fit_jacobian
 from iris.tools.motor_client import connect_checked, stationary
 from iris.vision.sources import LatestFrame, TcpJpegSource
 
-STEP_DEG = 3.0
-SETTLE_S = 0.8
-MIN_PX_PER_DEG = 1.0
-MIN_CONFIDENCE = 0.08
-
-
-class Fail(Exception):
-    pass
-
-
-def move_to(motor, goal, timeout_s=15.0):
-    t0 = time.monotonic()
-    while True:
-        st = motor.target(goal)
-        if st is None:
-            raise Fail(f"motor service stopped answering ({motor.error}); stopping")
-        if not st.get("ok"):
-            raise Fail(f"motor service rejected the move: {st.get('error')}")
-        if stationary(st, goal, tol=0.02):
-            return st
-        if time.monotonic() - t0 > timeout_s:
-            raise Fail("move took too long")
-        time.sleep(0.05)
+STEPS = (1.0, 2.0, 5.0, 10.0)
+PANEL_W = 320
+GOOD_RMS_PX = 8.0
+WIN = "IRIS camera calibration"
+WHITE, GREY, GREEN, YELLOW, RED, CYAN = ((235, 235, 235), (150, 150, 150), (80, 220, 80),
+                                         (0, 220, 255), (60, 60, 230), (230, 200, 60))
 
 
 def main(argv=None) -> int:
-    ap = argparse.ArgumentParser(description="Measure joint -> picture motion for the arm camera")
-    ap.add_argument("--joints", default="j0,pair,j4",
-                    help="joints to measure and steer with (default j0,pair,j4; j3 left out)")
+    ap = argparse.ArgumentParser(description="Manual calibration for the camera on the arm")
     ap.add_argument("--host", help="Pi address (default: ~/.ssh/config iris-pi)")
-    ap.add_argument("--motor-host", help="motor service address (default: --host)")
     ap.add_argument("--out", default=str(DEFAULT_EYE_PATH))
+    ap.add_argument("--motor-host", help=argparse.SUPPRESS)  # testing with a dry-run service
     args = ap.parse_args(argv)
-
-    names = [n.strip() for n in args.joints.split(",") if n.strip()]
-    bad = [n for n in names if n not in JOINT_NAMES]
-    if bad or len(names) < 2:
-        print(f"--joints needs at least 2 of {JOINT_NAMES}; got {names}")
-        return 2
-    idx = [JOINT_NAMES.index(n) for n in names]
 
     cfg = config_mod.load()
     host = pihost.resolve(args.host)
     motor = connect_checked(args.motor_host or host, cfg.motor.udp_port)
+    st = motor.last
+    goal = list(st["pos"])
+    limits = [tuple(x) for x in st["limits"]]
     cam = LatestFrame(TcpJpegSource(host, cfg.camera.tcp_port))
-    J = np.zeros((2, 4))
-    report = {}
-    try:
-        start = list(motor.status()["pos"])
-        frame, _, _ = cam.fresh()
-        h, w = frame.shape[:2]
-        print(f"Arm at {[round(x, 1) for x in start]}. Measuring {', '.join(names)} "
-              f"with {STEP_DEG:g} deg moves. Keep the view still.\n", flush=True)
-        for i in idx:
-            name = JOINT_NAMES[i]
-            lo, hi = motor.last["limits"][i]  # the Pi's limits are the ones that count
-            d = STEP_DEG if start[i] + STEP_DEG <= hi else -STEP_DEG
-            if not lo <= start[i] + d <= hi:
-                raise Fail(f"{name} has no room for a {STEP_DEG} deg move inside its limits")
-            a, _, _ = cam.fresh(SETTLE_S)
-            goal = list(start)
-            goal[i] += d
-            print(f"  {name}: {start[i]:+.1f} -> {goal[i]:+.1f} ...", end="", flush=True)
-            move_to(motor, goal)
-            b, _, _ = cam.fresh(SETTLE_S)
-            move_to(motor, start)
-            c, _, _ = cam.fresh(SETTLE_S)
-            fx, fy, fc = measure_shift(a, b)       # out
-            bx, by, bc = measure_shift(b, c)       # back
-            col = np.array([(fx - bx) / 2.0, (fy - by) / 2.0]) / d
-            mismatch = float(np.hypot(fx + bx, fy + by))
-            conf = min(fc, bc)
-            J[:, i] = col
-            report[name] = {"px_per_deg": [round(col[0], 2), round(col[1], 2)],
-                            "confidence": round(conf, 3), "out_back_mismatch_px": round(mismatch, 1)}
-            print(f" picture moves ({col[0]:+.2f}, {col[1]:+.2f}) px per deg"
-                  f"   [confidence {conf:.2f}, out/back mismatch {mismatch:.1f} px]", flush=True)
-            if conf < MIN_CONFIDENCE:
-                print(f"     low confidence: the scene may be too plain or something moved. "
-                      f"{name} will not be used.")
-                J[:, i] = 0.0
-    except Fail as e:
-        print(f"\nSTOPPED: {e}. The arm holds where it is; nothing saved.")
-        motor.hold()
-        return 1
-    except ConnectionError as e:
-        print(f"\nSTOPPED: camera stream problem ({e}). The arm holds; nothing saved.")
-        motor.hold()
-        return 1
-    finally:
-        cam.close()
 
-    use = [i for i in idx if np.hypot(*J[:, i]) >= MIN_PX_PER_DEG]
-    skipped = [JOINT_NAMES[i] for i in idx if i not in use]
-    if len(use) < 2:
-        print(f"\nOnly {len(use)} joint(s) clearly move the picture; need 2. Nothing saved.")
-        return 1
-    Ju = J[:, use]
-    s = np.linalg.svd(Ju, compute_uv=False)
-    if s[-1] < 0.25 * s[0]:
-        print("\nThe measured joints all move the picture in nearly the same direction, so "
-              "they can't steer both left/right and up/down. Nothing saved. Try adding "
-              "another joint with --joints.")
-        return 1
-    model = EyeModel(J, use, (w / 2.0, h / 2.0), (w, h), config_mod.fingerprint())
-    model.save(args.out, extra={"measured_at_pose": [round(x, 2) for x in start],
-                                "measurements": report})
-    print(f"\nSaved {args.out}. Steering with {', '.join(JOINT_NAMES[i] for i in use)}"
-          + (f" (not used: {', '.join(skipped)}: they barely move the picture)" if skipped else "")
-          + ". Aim point = picture centre.")
+    clicks, fit, fit_msg = [], None, "click the mark to start"
+    saved, msg = True, "Put a fixed mark on the table, then click it."
+    pending = []
+    cv2.namedWindow(WIN)
+    cv2.setMouseCallback(WIN, lambda ev, x, y, *_: pending.append((x, y))
+                         if ev == cv2.EVENT_LBUTTONDOWN else None)
+    sel, step_i, clear_armed, quit_armed, seq = 0, 2, False, False, 0
+
+    def refit():
+        nonlocal fit, fit_msg
+        try:
+            fit = fit_jacobian(clicks)
+            fit_msg = ""
+        except ValueError as e:
+            fit, fit_msg = None, str(e)
+
+    try:
+        while True:
+            frame, _, seq = cam.get(seq)
+            h, w = frame.shape[:2]
+            reply = motor.target(goal)
+            if reply is not None:
+                st = reply
+            moving = not stationary(st, goal)
+
+            for (x, y) in pending:
+                if x >= w:
+                    continue
+                if moving or reply is None:
+                    msg = "wait until the arm has stopped, then click"
+                    continue
+                clicks.append(((float(x), float(y)), list(st["pos"])))
+                saved = False
+                refit()
+                msg = f"click {len(clicks)} at ({x}, {y})"
+            pending.clear()
+
+            k = cv2.waitKey(1) & 0xFF
+            if k != 255:
+                clear_armed = clear_armed and k == ord("c")
+                quit_armed = quit_armed and k == ord("q")
+            if k in (ord("1"), ord("2"), ord("3"), ord("4")):
+                sel = k - ord("1")
+                msg = f"picked {JOINT_NAMES[sel]}"
+            elif k in (ord("a"), ord("d")):
+                lo, hi = limits[sel]
+                g = goal[sel] + (STEPS[step_i] if k == ord("d") else -STEPS[step_i])
+                goal[sel] = min(max(g, lo), hi)
+                msg = f"{JOINT_NAMES[sel]} -> {goal[sel]:+.1f}" + (" (at limit)" if g != goal[sel] else "")
+            elif k == ord("w"):
+                step_i = min(step_i + 1, len(STEPS) - 1)
+                msg = f"step {STEPS[step_i]:g} deg"
+            elif k == ord("s"):
+                step_i = max(step_i - 1, 0)
+                msg = f"step {STEPS[step_i]:g} deg"
+            elif k == ord(" "):
+                motor.hold()
+                time.sleep(0.3)
+                s2 = motor.status()
+                if s2:
+                    st, goal = s2, list(s2["pos"])
+                msg = "stopped"
+            elif k == ord("h"):
+                goal = [j.home for j in cfg.joints]
+                msg = "going home"
+            elif k == ord("u") and clicks:
+                clicks.pop()
+                refit()
+                saved = False
+                msg = f"removed last click ({len(clicks)} left)"
+            elif k == ord("c"):
+                if clear_armed:
+                    clicks, clear_armed, saved = [], False, False
+                    refit()
+                    msg = "all clicks cleared"
+                else:
+                    clear_armed = True
+                    msg = "press c again to clear ALL clicks"
+            elif k == ord("S"):
+                if fit is None:
+                    msg = f"not saved: {fit_msg}"
+                else:
+                    model = EyeModel(fit.J, fit.use, (w / 2.0, h / 2.0), (w, h),
+                                     config_mod.fingerprint())
+                    model.save(args.out, extra={
+                        "fit_rms_px": round(fit.rms_px, 2),
+                        "clicks": [{"px": [round(p[0], 1), round(p[1], 1)],
+                                    "pose": [round(x, 2) for x in q]} for p, q in clicks]})
+                    saved = True
+                    msg = (f"saved {args.out}" if fit.rms_px <= GOOD_RMS_PX else
+                           f"saved, but fit error {fit.rms_px:.1f} px is high: check clicks")
+            elif k == ord("q"):
+                if not saved and not quit_armed:
+                    quit_armed = True
+                    msg = "not saved! q again to quit anyway, S to save"
+                else:
+                    break
+
+            # ---- draw
+            v = frame.copy()
+            cv2.drawMarker(v, (w // 2, h // 2), CYAN, cv2.MARKER_CROSS, 24, 1)
+            if fit is not None:
+                px, py = fit.predict(st["pos"])
+                if 0 <= px < w and 0 <= py < h:
+                    cv2.circle(v, (int(px), int(py)), 14, YELLOW, 2, cv2.LINE_AA)
+            for (p, q) in clicks:  # show clicks taken at (about) this pose
+                if np.max(np.abs(np.array(q) - np.array(st["pos"]))) < 0.5:
+                    cv2.drawMarker(v, (int(p[0]), int(p[1])), GREEN, cv2.MARKER_TILTED_CROSS, 14, 2)
+
+            panel = np.zeros((h, PANEL_W, 3), np.uint8)
+            y = 22
+
+            def put(text, color=WHITE, scale=0.47):
+                nonlocal y
+                cv2.putText(panel, text, (10, y), cv2.FONT_HERSHEY_SIMPLEX, scale, color, 1,
+                            cv2.LINE_AA)
+                y += 19
+
+            put("CAMERA CALIBRATION", CYAN, 0.6)
+            put("MOVING" if moving else "still: click the mark", YELLOW if moving else GREEN)
+            if reply is None:
+                put(motor.error or "motor service not answering", RED)
+            for i, n in enumerate(JOINT_NAMES):
+                put(f"{'>' if i == sel else ' '} {n:5s} {st['pos'][i]:+7.1f} -> {goal[i]:+7.1f}",
+                    WHITE if i == sel else GREY)
+            put(f"step {STEPS[step_i]:g} deg   clicks {len(clicks)}" + ("" if saved else " *"))
+            y += 4
+            if fit is not None:
+                col = GREEN if fit.rms_px <= GOOD_RMS_PX else YELLOW
+                put(f"fit error {fit.rms_px:.1f} px " + ("(good)" if col == GREEN else "(check)"), col)
+                for i in fit.use:
+                    put(f"  {JOINT_NAMES[i]}: {fit.J[0, i]:+.2f}, {fit.J[1, i]:+.2f} px/deg", GREY)
+                put("yellow circle should sit on the mark", GREY)
+            else:
+                for chunk in (fit_msg[i:i + 40] for i in range(0, len(fit_msg), 40)):
+                    put(chunk, YELLOW)
+            y += 4
+            for line in ("1-4 joint  a/d jog  w/s step", "space stop  h home",
+                         "click = the mark is here", "u undo  c clear(x2)  S save  q quit"):
+                put(line, GREY, 0.43)
+            y = h - 28
+            for chunk in (msg[i:i + 40] for i in range(0, min(len(msg), 80), 40)):
+                put(chunk, YELLOW, 0.43)
+            cv2.imshow(WIN, np.hstack([v, panel]))
+    except ConnectionError as e:
+        print(f"camera stream ended: {e}")
+    finally:
+        motor.hold()
+        motor.close()
+        cam.close()
+        cv2.destroyAllWindows()
+    print(f"{len(clicks)} clicks, {'saved' if saved else 'NOT saved'}. The arm holds where it is.")
     return 0
 
 

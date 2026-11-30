@@ -9,7 +9,9 @@ from pathlib import Path
 
 import numpy as np
 
-from iris.eye.servo_logic import EyeModel, EyeServo, PosHistory, measure_shift, solve_step
+from iris.eye.servo_logic import (EyeModel, EyeServo, PosHistory, fit_jacobian,
+                                  solve_step)
+from iris.vision.filters import OneEuro
 from iris.motor.core import MotionController
 from tests.helpers import wide_cfg
 
@@ -133,17 +135,57 @@ class Pieces(unittest.TestCase):
         self.assertEqual(d.state, "AT LIMIT")
         self.assertTrue(all(-1 <= x <= 1 for x in d.targets))
 
-    def test_measure_shift_on_texture(self):
-        rng = np.random.default_rng(0)
-        base = (rng.random((520, 700)) * 255).astype(np.uint8)
-        import cv2
-        base = cv2.GaussianBlur(base, (5, 5), 0)
-        a = base[20:500, 30:670]
-        b = base[20 - 9:500 - 9, 30 + 14:670 + 14]   # scene moved by (-14, +9)
-        dx, dy, conf = measure_shift(a, b)
-        self.assertAlmostEqual(dx, -14, delta=0.5)
-        self.assertAlmostEqual(dy, 9, delta=0.5)
-        self.assertGreater(conf, 0.2)
+    def test_still_hand_jitter_is_smoothed(self):
+        f = OneEuro()
+        rng = np.random.default_rng(2)
+        out = [f((300 + rng.normal(0, 3), 200 + rng.normal(0, 3)), i / 30) for i in range(300)]
+        self.assertLess(max(math.hypot(a[0] - 300, a[1] - 200) for a in out[100:]), 3.0)
+
+
+def clicks_for(J, poses, mark=(300.0, 220.0), noise=0.0, seed=0):
+    """Simulated clicks on a fixed mark: where it appears at each pose."""
+    rng = np.random.default_rng(seed)
+    q0 = np.array(poses[0], dtype=float)
+    return [(tuple(np.array(mark) + J @ (np.array(q) - q0) + rng.normal(0, noise, 2)), list(q))
+            for q in poses]
+
+
+POSES = [[0, 0, 0, 0], [6, 0, 0, 0], [-6, 0, 0, 0], [0, 6, 0, 0], [0, -6, 0, 0],
+         [0, 0, 0, 6], [0, 0, 0, -6], [5, 5, 0, -5], [-5, 4, 0, 5], [4, -5, 0, 4]]
+
+
+class ManualFit(unittest.TestCase):
+    def test_recovers_J_exactly(self):
+        fit = fit_jacobian(clicks_for(J_TRUE, POSES))
+        np.testing.assert_allclose(fit.J, J_TRUE, atol=1e-9)
+        self.assertEqual(fit.use, [0, 1, 3])          # j3 never varied -> not used
+        self.assertLess(fit.rms_px, 1e-6)
+        x, y = fit.predict([6, 0, 0, 0])
+        self.assertAlmostEqual(x, 300 + 36)
+        self.assertAlmostEqual(y, 220 + 6)
+
+    def test_click_noise_shows_in_error_but_fit_is_close(self):
+        fit = fit_jacobian(clicks_for(J_TRUE, POSES, noise=2.0))
+        self.assertLess(np.max(np.abs(fit.J - J_TRUE)), 0.6)
+        self.assertGreater(fit.rms_px, 0.5)
+        self.assertLess(fit.rms_px, 4.0)
+
+    def test_a_misclick_is_visible(self):
+        c = clicks_for(J_TRUE, POSES)
+        c[4] = ((c[4][0][0] + 60, c[4][0][1]), c[4][1])   # clicked the wrong thing
+        self.assertGreater(fit_jacobian(c).rms_px, 10.0)
+
+    def test_tells_you_what_is_missing(self):
+        with self.assertRaisesRegex(ValueError, "at least 3"):
+            fit_jacobian(clicks_for(J_TRUE, POSES[:2]))
+        with self.assertRaisesRegex(ValueError, "vary at least 2 joints"):
+            fit_jacobian(clicks_for(J_TRUE, [[0, 0, 0, 0], [6, 0, 0, 0], [-6, 0, 0, 0], [3, 0, 0, 0]]))
+        together = [[0, 0, 0, 0], [5, 5, 0, 0], [-5, -5, 0, 0], [3, 3, 0, 0], [-2, -2, 0, 0]]
+        with self.assertRaisesRegex(ValueError, "together"):
+            fit_jacobian(clicks_for(J_TRUE, together))
+        parallel = np.array([[5.0, 10.0, 0, 0], [1.0, 2.0, 0, 0]])
+        with self.assertRaisesRegex(ValueError, "same way"):
+            fit_jacobian(clicks_for(parallel, POSES[:5]))
 
     def test_model_save_load(self):
         m = EyeModel(J_TRUE, [0, 1, 3], AIM, (640, 480), "abc")

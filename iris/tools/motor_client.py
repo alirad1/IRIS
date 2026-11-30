@@ -10,6 +10,42 @@ import time
 from typing import Optional, Sequence
 
 from iris import protocol
+from iris.config import SERVO_CENTER_DEG
+from iris.motor.core import servo_signs
+
+REPLY_TIMEOUT_S = 0.5
+
+
+class Abort(Exception):
+    pass
+
+
+class Stopped(Abort):
+    """The user asked to stop mid-move. The service has been told to brake and hold."""
+
+
+def request(sock, addr, data: bytes) -> dict:
+    """One blocking request/reply on a plain socket (used by the Pi calibration tool)."""
+    sock.sendto(data, addr)
+    sock.settimeout(REPLY_TIMEOUT_S)
+    try:
+        reply, _ = sock.recvfrom(65536)
+    except socket.timeout:
+        raise Abort("no reply from motor service (is it running?)")
+    except ConnectionResetError:
+        raise Abort("motor service not running (port closed)")
+    return protocol.decode_reply(reply)
+
+
+def servo_text(cfg, name: str, x: float) -> str:
+    """The servo angle(s) a logical joint angle turns into, e.g. 'CH1=122.2 CH2=147.8'."""
+    j = cfg.joint(name)
+    angles = [SERVO_CENTER_DEG + s.trim + sign * x for s, sign in zip(j.servos, servo_signs(j))]
+    if len(j.servos) == 2:
+        c1, c2 = j.servos
+        return (f"CH{c1.channel}={angles[0]:.1f} CH{c2.channel}={angles[1]:.1f} "
+                f"(mirrored +/-{abs(x):.1f})")
+    return f"CH{j.servos[0].channel}={angles[0]:.1f}"
 
 
 class MotorClient:

@@ -6,7 +6,7 @@ Fresh project. No old code is used. The goal is a robot arm that aims a (future)
 
 - Raspberry Pi 5. User: `prestonnguyen`. IP: ask me (I get it with `hostname -I` on the Pi; it changes sometimes). Code goes in the GitHub repo https://github.com/alirad1/IRIS.
 - Existing Pi venv with Picamera2, OpenCV, I2C and Adafruit libs already installed: `/home/prestonnguyen/iris-servo-venv`. Use it. Do not reinstall or create a new venv on the Pi.
-- Camera: Picamera2 on CSI, 640x480, fixed at the top of the stand. It does NOT move with the arm.
+- Camera (since 2026-11-29): Arducam 5MP OV5648 USB camera (UVC, 95° H), 640x480, mounted on the end of the arm below j4, so it MOVES with the arm. Follow mode keeps the hand centred in its picture (iris/eye, tools/eye_calibrate + eye_follow). The original CSI camera fixed at the top was removed: the arm blocked its view.
 - PCA9685 at I2C 0x40, 50 Hz. Five 270 degree servos, 500-2500 us pulses, Adafruit `Servo` class with `actuation_range=270` (135 = center). Servos run on a separate 6V supply.
 - No light is attached yet. Just 5 servos and the camera.
 
