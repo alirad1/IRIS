@@ -19,6 +19,8 @@
     "max_step_deg": 3
   },
   "camera": {
+    "source": "usb",
+    "usb_device": 0,
     "tcp_port": 5006,
     "width": 640,
     "height": 480,

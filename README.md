@@ -64,7 +64,13 @@ powershell -ExecutionPolicy Bypass -File scripts\deploy.ps1
 
 This copies `iris/`, `config/`, `tests/` and the README into `~/IRIS` on the Pi. Add `-WithModel` to copy the MediaPipe model as well. Uses the existing venv `~/iris-servo-venv`; nothing gets installed.
 
-## Phase 3: aim calibration and follow mode
+## Camera
+
+`camera.source` in `config/iris.json` picks the camera: `"usb"` uses any UVC webcam at `/dev/video<usb_device>` (currently the Arducam 5MP OV5648, 95°, on the arm below j4), and `"csi"` uses the ribbon camera. The Arducam lowers its frame rate in dim light (about 17 fps in a normal room) and speeds up toward 30 fps with more light. Leave its exposure on auto: its manual exposure gives a black picture.
+
+The camera now moves with the arm, so the fixed-camera tools `aim_calibrate` and `follow` don't apply to it. They need a "keep the hand centred" mode instead.
+
+## Phase 3: aim calibration and follow mode (fixed camera)
 
 1. Pi (Pi Connect shell). This starts the camera streamer and the motor service in normal mode. **The servos snap to home**, so put the arm near home first. Ctrl+C stops it, and the servos go limp.
    ```bash

@@ -72,6 +72,18 @@ class ConfigTests(unittest.TestCase):
         d["motor"]["oops"] = 1
         bad(d)
 
+    def test_camera_source(self):
+        d = copy.deepcopy(BASE)
+        d["camera"].pop("source", None)
+        d["camera"].pop("usb_device", None)
+        self.assertEqual(config_mod.from_dict(d).camera.source, "csi")  # default
+        d["camera"]["source"] = "usb"
+        d["camera"]["usb_device"] = 2
+        c = config_mod.from_dict(d).camera
+        self.assertEqual((c.source, c.usb_device), ("usb", 2))
+        d["camera"]["source"] = "wifi"
+        bad(d)
+
     def test_invert_must_be_bool(self):
         bad(raw(pair={"invert": 1}))
         bad(raw(pair={"invert": "yes"}))

@@ -81,6 +81,8 @@ class CameraCfg:
     height: int
     framerate: float
     jpeg_quality: int
+    source: str = "csi"   # "csi" (ribbon, Picamera2) or "usb" (any UVC webcam)
+    usb_device: int = 0   # /dev/videoN when source is "usb"
 
 
 @dataclass(frozen=True)
@@ -202,14 +204,21 @@ def from_dict(d: Any) -> Config:
                                CAL_MAX_STEP_CAP_DEG),
     )
 
-    cam = _section(d["camera"], ("tcp_port", "width", "height", "framerate",
-                                 "jpeg_quality"), "camera")
+    cam = dict(d["camera"]) if isinstance(d["camera"], dict) else d["camera"]
+    source = cam.pop("source", "csi") if isinstance(cam, dict) else "csi"
+    usb_device = cam.pop("usb_device", 0) if isinstance(cam, dict) else 0
+    if source not in ("csi", "usb"):
+        raise ConfigError("camera.source: expected \"csi\" or \"usb\"")
+    cam = _section(cam, ("tcp_port", "width", "height", "framerate",
+                         "jpeg_quality"), "camera")
     camera = CameraCfg(
         tcp_port=_int(cam["tcp_port"], "camera.tcp_port", 1024, 65535),
         width=_int(cam["width"], "camera.width", 64, 4096),
         height=_int(cam["height"], "camera.height", 64, 4096),
         framerate=_positive(cam["framerate"], "camera.framerate", 120),
         jpeg_quality=_int(cam["jpeg_quality"], "camera.jpeg_quality", 10, 100),
+        source=source,
+        usb_device=_int(usb_device, "camera.usb_device", 0, 63),
     )
     if motor.udp_port == camera.tcp_port:
         raise ConfigError("motor.udp_port and camera.tcp_port must differ")
@@ -247,6 +256,7 @@ def fingerprint(path: Path | str = DEFAULT_CONFIG_PATH) -> str:
     physically means."""
     import hashlib
     d = load_raw(path)
+    d.pop("camera", None)  # camera settings don't change what servo angles mean
     for j in d.get("joints", {}).values():
         for k in ("min", "max", "home"):
             j.pop(k, None)

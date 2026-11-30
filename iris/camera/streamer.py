@@ -1,4 +1,7 @@
-"""Pi camera streamer: Picamera2 -> JPEG -> TCP (4-byte BE length + JPEG).
+"""Pi camera streamer: camera -> JPEG -> TCP (4-byte BE length + JPEG).
+
+The camera is chosen by config camera.source: "csi" (ribbon, Picamera2) or
+"usb" (UVC webcam at /dev/video<camera.usb_device>).
 
 Run on the Pi from ~/IRIS:
     ~/iris-servo-venv/bin/python -m iris.camera.streamer
@@ -19,19 +22,64 @@ from iris import config as config_mod
 from iris import protocol
 
 
-def open_camera(width: int, height: int, framerate: float):
-    from picamera2 import Picamera2
+class CsiCamera:
+    """Ribbon-cable camera through Picamera2."""
 
-    cam = Picamera2()
-    # "RGB888" in Picamera2 gives pixels in B,G,R order, which is what OpenCV wants.
-    cam_cfg = cam.create_video_configuration(
-        main={"size": (width, height), "format": "RGB888"},
-        controls={"FrameRate": float(framerate)},
-    )
-    cam.configure(cam_cfg)
-    cam.start()
-    time.sleep(0.5)  # let auto exposure settle
-    return cam
+    def __init__(self, width: int, height: int, framerate: float) -> None:
+        from picamera2 import Picamera2
+
+        self.cam = Picamera2()
+        # "RGB888" in Picamera2 gives pixels in B,G,R order, which is what OpenCV wants.
+        cam_cfg = self.cam.create_video_configuration(
+            main={"size": (width, height), "format": "RGB888"},
+            controls={"FrameRate": float(framerate)},
+        )
+        self.cam.configure(cam_cfg)
+        self.cam.start()
+        time.sleep(0.5)  # let auto exposure settle
+
+    def read(self):
+        return self.cam.capture_array("main")
+
+    def close(self) -> None:
+        self.cam.stop()
+        self.cam.close()
+
+
+class UsbCamera:
+    """Any UVC webcam through OpenCV/V4L2 (MJPG so 640x480 runs at full rate).
+
+    Note: some UVC cameras (e.g. the Arducam OV5648) lower their frame rate in
+    dim light to expose longer. More light gives more fps."""
+
+    def __init__(self, device: int, width: int, height: int, framerate: float) -> None:
+        import cv2
+
+        self.cap = cv2.VideoCapture(device, cv2.CAP_V4L2)
+        if not self.cap.isOpened():
+            raise SystemExit(f"cannot open USB camera /dev/video{device}")
+        self.cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
+        self.cap.set(cv2.CAP_PROP_FRAME_WIDTH, width)
+        self.cap.set(cv2.CAP_PROP_FRAME_HEIGHT, height)
+        self.cap.set(cv2.CAP_PROP_FPS, framerate)
+        # Leave the driver's default buffers: with only 1, every other frame drops.
+        for _ in range(10):  # let auto exposure settle
+            self.cap.read()
+
+    def read(self):
+        ok, frame = self.cap.read()
+        if not ok:
+            raise RuntimeError("USB camera stopped giving frames (unplugged?)")
+        return frame
+
+    def close(self) -> None:
+        self.cap.release()
+
+
+def open_camera(cc):
+    if cc.source == "usb":
+        return UsbCamera(cc.usb_device, cc.width, cc.height, cc.framerate)
+    return CsiCamera(cc.width, cc.height, cc.framerate)
 
 
 def encode(cv2, frame, quality: int) -> bytes:
@@ -50,10 +98,10 @@ def main(argv=None) -> int:
 
     import cv2
 
-    cam = open_camera(cc.width, cc.height, cc.framerate)
+    cam = open_camera(cc)
     try:
         if args.snapshot:
-            frame = cam.capture_array("main")
+            frame = cam.read()
             with open(args.snapshot, "wb") as f:
                 f.write(encode(cv2, frame, 90))
             print(f"saved {frame.shape[1]}x{frame.shape[0]} frame to {args.snapshot}")
@@ -63,7 +111,7 @@ def main(argv=None) -> int:
         srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         srv.bind(("0.0.0.0", cc.tcp_port))
         srv.listen(4)
-        print(f"camera {cc.width}x{cc.height} @ {cc.framerate} fps, TCP port {cc.tcp_port}. "
+        print(f"{cc.source} camera {cc.width}x{cc.height} @ {cc.framerate} fps, TCP port {cc.tcp_port}. "
               "One viewer at a time; a new viewer takes over from the old one.", flush=True)
         conn, peer = None, None
         n, t0 = 0, time.monotonic()
@@ -82,7 +130,7 @@ def main(argv=None) -> int:
                         print(f"client {addr[0]} connected", flush=True)
                     conn, peer = new, addr[0]
                     n, t0 = 0, time.monotonic()
-                frame = cam.capture_array("main")
+                frame = cam.read()
                 try:
                     protocol.send_frame(conn, encode(cv2, frame, cc.jpeg_quality))
                 except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError,
@@ -101,7 +149,6 @@ def main(argv=None) -> int:
                 conn.close()
             srv.close()
     finally:
-        cam.stop()
         cam.close()
     return 0
 
