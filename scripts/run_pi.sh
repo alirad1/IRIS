@@ -17,7 +17,12 @@ else
   echo "camera streamer: started (log /tmp/iris_cam.log)"
 fi
 
-if pgrep -f "iris.motor.service" > /dev/null; then
+if pgrep -f "iris.motor.service.*--calibrate" > /dev/null; then
+  echo "A CALIBRATION-mode motor service is still running (the calibrate tool's shell"
+  echo "was probably closed). Hold the arm, stop it (the arm goes limp), then run this again:"
+  echo "  pkill -INT -f iris.motor.service"
+  exit 1
+elif pgrep -f "iris.motor.service" > /dev/null; then
   echo "motor service: already running. Showing its log (Ctrl+C stops it)."
 else
   echo "motor service: starting. ALL SERVOS SNAP TO HOME after a 3 s countdown."
