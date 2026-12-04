@@ -119,20 +119,7 @@ class LatestFrame:
                 raise ConnectionError("no frame within timeout")
             return self._frame, self._t, self._seq
 
-    def fresh(self, settle_s: float = 0.0, timeout_s: float = 5.0):
-        """A frame captured after this call (plus settle_s), never a buffered one."""
-        with self._cv:
-            seq = self._seq
-        if settle_s:
-            self._time.sleep(settle_s)
-            with self._cv:
-                seq = self._seq
-        return self.get(seq, timeout_s)
-
     def close(self) -> None:
         self._stop = True
         self.source.close()
 
-
-# Later, to run vision on the Pi: a PicameraSource whose read() returns
-# Picamera2.capture_array("main"), with no other change to vision code.

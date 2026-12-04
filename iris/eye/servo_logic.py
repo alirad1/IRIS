@@ -109,7 +109,7 @@ class EyeModel:
     def load(path: Path = DEFAULT_EYE_PATH, expect_config: Optional[str] = None) -> "EyeModel":
         if not Path(path).exists():
             raise ValueError(f"{path} doesn't exist yet. Run the calibration first:\n"
-                             "  .venv\\Scripts\\python -m iris.tools.eye_calibrate")
+                             "  python -m iris.tools.eye_calibrate")
         d = json.loads(Path(path).read_text(encoding="utf-8"))
         if expect_config is not None and d.get("config") != expect_config:
             raise ValueError("eye.json was measured with different servo settings "

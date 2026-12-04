@@ -2,7 +2,7 @@
 
 A robot arm that aims a (future) surgical light at the surgeon's hand. A USB camera on the end of the arm sees the hand; follow mode moves the joints to keep the hand in the middle of the picture. Motion must be smooth and slow: no jitter, oscillation, overshoot, or sudden moves.
 
-The user is Ali. Phases 1–3 of the original plan are done (state as of 2026-12-04 below). What's left is the final stretch in "Next steps". The README has the exact run commands for everything that exists.
+The user is Ali. The project is finished for the school demo on 2026-12-05 (state below). The README has the exact run commands, a demo-day checklist and a plain-words "How it works".
 
 ## Hardware
 
@@ -42,35 +42,35 @@ The pair rule is the most important rule in this project. CH1 and CH2 are one jo
   - It snaps to home at start (after a 3 s countdown) and releases PWM on exit, so the servos go limp.
   - `--calibrate` mode, used by `iris.tools.calibrate`, uses the physical servo range at 15 deg/s and never lets the target get more than 3° ahead of the joint.
   - It reports a config fingerprint, so tools refuse to work with a service running different servo settings.
-- **Pi, `iris.camera.streamer`:** the camera as JPEG over TCP 5006 (4-byte big-endian length + JPEG). `camera.source` = `usb` or `csi`. A new viewer takes over from the old one.
+- **Pi, `iris.camera.streamer`:** the camera as JPEG over TCP 5006 (4-byte big-endian length + JPEG). `camera.source` must be `usb` (CSI support was removed with the CSI camera). A new viewer takes over from the old one.
 - **Pi, `scripts/run_pi.sh`:** starts the streamer if it isn't running, then the motor service in normal mode, with a log tail. Ctrl+C stops the motors. It refuses, with instructions, if a calibration-mode service is still running.
 - **Pi, `iris.tools.calibrate`:** joint limits and home, run by Ali in the Pi Connect shell. It starts its own calibrate-mode service. Keys: `n`/`x` jump to the saved min/max, `[`/`]` mark ends, `z` sets home, `S` saves, `q` quits. Marks are kept in `config/calibration_session.json`. If the shell drops, re-running the tool reconnects without snapping. Ctrl+S flow control is disabled in it (it froze the shell once).
 - **PC, `iris.tools.eye_calibrate`:** manual camera calibration. Click a fixed mark on the table from about 10 arm poses; least squares fits a 2×4 px/deg Jacobian. It shows the fit error and a live yellow "predicted mark" circle, and saves `config/eye.json`.
   - The current calibration (48 clicks, 2026-12-04) has a fit error of **27.8 px**, which is high. It included j3 moves and possibly some frozen frames. Recommended: redo it without moving j3, with moderate moves, until the error is under 8 px.
-- **PC, `iris.tools.eye_follow`:** follow mode. MediaPipe hand → one-euro filter → weighted damped least squares on the Jacobian. It compensates for camera lag (0.15 s) by using the joint positions from when the frame was taken.
+- **Laptop/PC, `iris.tools.eye_follow`:** follow mode. MediaPipe hand → one-euro filter → weighted damped least squares on the Jacobian. It compensates for camera lag (0.15 s) by using the joint positions from when the frame was taken.
   - Deadband hysteresis: it starts correcting at 35 px and stops at 12 px.
   - Defaults: steer with `--joints j0,pair,j4`, j3 moved to home and held, `--weights j4=3` (pair does most of the up/down).
   - Hand lost or camera frozen: brake and hold.
-  - Keys: space pauses, `h` goes home, `q` quits.
+  - It starts OFF (hand drawn, arm holds) until space; `--start-on` skips that. Keys: space on/off, `h` off + home, `f` fullscreen, `q` quits.
+  - The window is resizable and drawn at 2x (`draw_overlay`) so it reads on a projector.
   - Ali tested it on 2026-12-04: "looks good".
 - **PC, `iris.tools.track_view`:** just the camera view with hand tracking.
 - PC tools take joint limits from the running motor service (the Pi is the source of truth).
 - `scripts/deploy.ps1` copies the code to `~/IRIS` with tar + scp. It refuses if the Pi's `config/iris.json` differs from the PC's; use `scripts/pull_config.ps1` first (after Ali calibrates on the Pi), or `-Force` only after checking the Pi copy matches the last commit.
 - Tests: `python -m unittest` (fake PCA9685, plus a simulation of the camera-on-arm loop with the real motion limits). They run on the PC and on the Pi.
 
-## Next steps (the final things; plan these with Ali first)
+## Demo setup (decided 2026-12-04)
 
-Ali said he has "changed his mind on a few things" about MediaPipe and the viewing. **Ask him what changed before planning.** The ideas discussed so far:
+- Follow mode runs on Ali's **Mac laptop** (Apple Silicon, Python 3.13, cloned from GitHub), which is also the live viewer. The Pi runs only the streamer and the motor service, as before. Nothing new was installed on the Pi.
+- Network: school Wi-Fi, laptop uses `--host <IP>` with the IP from `hostname -I` in Pi Connect. Backup: Ali's phone hotspot, to be saved on the Pi as the `phone` NetworkManager connection (README, Setup).
+- The hand model is committed in `models/` so a clone runs without downloads.
 
-1. **Run follow mode on the Pi so it works without a laptop.** A dry run confirmed `mediapipe 1.2.3` has an aarch64 wheel for the Pi venv's Python 3.13. Careful: mediapipe depends on `opencv-contrib-python`, which can clash with the venv's existing cv2. Install with care and test the streamer and Picamera2 afterwards. The vision code is already independent of the frame source.
-2. **An on/off switch, OFF at every boot:** the arm goes home and holds, and nothing follows until Ali turns it ON. Options: a physical GPIO button + LED, a web button, or both (suggested both).
-3. **Autostart on boot** (systemd), so nothing needs typing at a presentation.
-4. **A local web page served by the Pi:** live camera view with the hand tracking drawn on it, plus the on/off button.
-5. **The IP problem:** the Pi's IP changes and `.local` names don't resolve on this network (the PC and Pi are on different subnets). Options: the Pi runs its own Wi-Fi hotspot (fixed address, best for presentations), and/or Tailscale (a stable name from anywhere).
-6. **Later: a GitHub showcase page** that embeds the Pi's live view. View-only, no controls. GitHub Pages is static and https, so the Pi needs an https tunnel (Cloudflare Tunnel / Tailscale Funnel) for viewers outside its network.
-7. A camera recalibration (see above), plus a final run-through on the presentation table and lighting.
+## Ideas parked after the demo
 
-Running on the Pi is also lower latency than now: it removes two network hops (camera → Pi → PC → Pi).
+1. Run follow mode on the Pi (mediapipe 1.2.3 has an aarch64 wheel for the Pi venv's Python 3.13; it pulls `opencv-contrib-python`, which can clash with the venv's cv2).
+2. A physical on/off button + LED, autostart with systemd, a local web page with the live view.
+3. A stable address: Pi hotspot or Tailscale. A GitHub showcase page (needs an https tunnel).
+4. Camera recalibration (above).
 
 ## Working with Ali
 

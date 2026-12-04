@@ -1,6 +1,6 @@
 """PC: manual calibration for the camera on the arm. You drive; it measures.
 
-    .venv\\Scripts\\python -m iris.tools.eye_calibrate
+    python -m iris.tools.eye_calibrate
 
 Needs the Pi running the camera streamer and the motor service in normal mode
 (bash ~/IRIS/scripts/run_pi.sh).

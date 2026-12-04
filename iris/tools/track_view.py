@@ -1,8 +1,8 @@
 """PC: show the Pi camera stream with the tracked hand point drawn.
 
-    .venv\\Scripts\\python -m iris.tools.track_view
-    .venv\\Scripts\\python -m iris.tools.track_view --source 0          # local webcam
-    .venv\\Scripts\\python -m iris.tools.track_view --frames 150 --no-window --snapshot out.jpg
+    python -m iris.tools.track_view
+    python -m iris.tools.track_view --source 0          # local webcam, no Pi needed
+    python -m iris.tools.track_view --frames 150 --no-window --snapshot out.jpg
 
 q or Esc quits. Never sends motor commands.
 """

@@ -1,7 +1,7 @@
 """Hand tracking with the MediaPipe Tasks HandLandmarker.
 
 Input: a BGR frame and a timestamp. Output: the hand point (palm centre) in
-pixels and normalised coordinates, or None. No knowledge of frame sources.
+pixels, or None. No knowledge of frame sources.
 """
 from __future__ import annotations
 
@@ -23,7 +23,6 @@ PALM_IDS = (0, 5, 9, 13, 17)
 @dataclass
 class Hand:
     point_px: Tuple[float, float]
-    point_norm: Tuple[float, float]
     landmarks_px: List[Tuple[float, float]]
     handedness: str
     score: float
@@ -64,7 +63,6 @@ class HandTracker:
         label = res.handedness[i][0].category_name if i < len(res.handedness) else "?"
         return Hand(
             point_px=(nx * w, ny * h),
-            point_norm=(nx, ny),
             landmarks_px=[(p.x * w, p.y * h) for p in lms],
             handedness=label,
             score=scores[i] if i < len(scores) else 0.0,

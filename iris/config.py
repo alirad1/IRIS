@@ -81,8 +81,8 @@ class CameraCfg:
     height: int
     framerate: float
     jpeg_quality: int
-    source: str = "csi"   # "csi" (ribbon, Picamera2) or "usb" (any UVC webcam)
-    usb_device: int = 0   # /dev/videoN when source is "usb"
+    source: str = "usb"   # only "usb" (UVC webcam)
+    usb_device: int = 0   # /dev/videoN
 
 
 @dataclass(frozen=True)
@@ -205,10 +205,10 @@ def from_dict(d: Any) -> Config:
     )
 
     cam = dict(d["camera"]) if isinstance(d["camera"], dict) else d["camera"]
-    source = cam.pop("source", "csi") if isinstance(cam, dict) else "csi"
+    source = cam.pop("source", "usb") if isinstance(cam, dict) else "usb"
     usb_device = cam.pop("usb_device", 0) if isinstance(cam, dict) else 0
-    if source not in ("csi", "usb"):
-        raise ConfigError("camera.source: expected \"csi\" or \"usb\"")
+    if source != "usb":
+        raise ConfigError("camera.source: only \"usb\" is supported")
     cam = _section(cam, ("tcp_port", "width", "height", "framerate",
                          "jpeg_quality"), "camera")
     camera = CameraCfg(

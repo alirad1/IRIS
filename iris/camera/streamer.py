@@ -1,7 +1,6 @@
 """Pi camera streamer: camera -> JPEG -> TCP (4-byte BE length + JPEG).
 
-The camera is chosen by config camera.source: "csi" (ribbon, Picamera2) or
-"usb" (UVC webcam at /dev/video<camera.usb_device>).
+The camera is the USB (UVC) webcam at /dev/video<camera.usb_device>.
 
 Run on the Pi from ~/IRIS:
     ~/iris-servo-venv/bin/python -m iris.camera.streamer
@@ -21,30 +20,6 @@ import time
 from iris import config as config_mod
 from iris import protocol
 from iris.vision.sources import FreezeDetector
-
-
-class CsiCamera:
-    """Ribbon-cable camera through Picamera2."""
-
-    def __init__(self, width: int, height: int, framerate: float) -> None:
-        from picamera2 import Picamera2
-
-        self.cam = Picamera2()
-        # "RGB888" in Picamera2 gives pixels in B,G,R order, which is what OpenCV wants.
-        cam_cfg = self.cam.create_video_configuration(
-            main={"size": (width, height), "format": "RGB888"},
-            controls={"FrameRate": float(framerate)},
-        )
-        self.cam.configure(cam_cfg)
-        self.cam.start()
-        time.sleep(0.5)  # let auto exposure settle
-
-    def read(self):
-        return self.cam.capture_array("main")
-
-    def close(self) -> None:
-        self.cam.stop()
-        self.cam.close()
 
 
 class UsbCamera:
@@ -78,9 +53,7 @@ class UsbCamera:
 
 
 def open_camera(cc):
-    if cc.source == "usb":
-        return UsbCamera(cc.usb_device, cc.width, cc.height, cc.framerate)
-    return CsiCamera(cc.width, cc.height, cc.framerate)
+    return UsbCamera(cc.usb_device, cc.width, cc.height, cc.framerate)
 
 
 def encode(cv2, frame, quality: int) -> bytes:

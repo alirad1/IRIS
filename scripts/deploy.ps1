@@ -1,13 +1,11 @@
 # Copy the code to the Pi into ~/IRIS. Usage (from the repo root):
 #   powershell -ExecutionPolicy Bypass -File scripts\deploy.ps1
-#   powershell -ExecutionPolicy Bypass -File scripts\deploy.ps1 -WithModel
 # Uses the `iris-pi` alias from ~/.ssh/config. Does not start anything on the Pi.
 # Refuses to run if the Pi's config/iris.json differs from this one (for example
 # after calibrating on the Pi): run scripts\pull_config.ps1 first, or pass -Force.
 # -KeepPiConfig updates code only and leaves the Pi's config/iris.json as it is.
 param(
     [string]$PiHost = "iris-pi",
-    [switch]$WithModel,
     [switch]$Force,
     [switch]$KeepPiConfig
 )
@@ -30,7 +28,6 @@ $wipe = "iris tests"
 # config/ is never wiped: only iris.json is overwritten, so the calibration
 # session file and backups next to it survive.
 if (-not $KeepPiConfig) { $items += "config/iris.json" }
-if ($WithModel) { $items += "models" }
 
 Push-Location $root
 try {
