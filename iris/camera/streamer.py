@@ -20,6 +20,7 @@ import time
 
 from iris import config as config_mod
 from iris import protocol
+from iris.vision.sources import FreezeDetector
 
 
 class CsiCamera:
@@ -115,6 +116,7 @@ def main(argv=None) -> int:
               "One viewer at a time; a new viewer takes over from the old one.", flush=True)
         conn, peer = None, None
         n, t0 = 0, time.monotonic()
+        freeze, last_reopen = FreezeDetector(after_s=1.0), 0.0
         try:
             while True:
                 # A new viewer replaces the current one (e.g. a forgotten window).
@@ -131,6 +133,16 @@ def main(argv=None) -> int:
                     conn, peer = new, addr[0]
                     n, t0 = 0, time.monotonic()
                 frame = cam.read()
+                now = time.monotonic()
+                if freeze.update(frame, now) and now - last_reopen > 5.0:
+                    # Identical pictures for over a second: the camera reader froze
+                    # and keeps repeating an old frame. Reopening fixes it.
+                    print("camera picture frozen; reopening the camera", flush=True)
+                    cam.close()
+                    cam = open_camera(cc)
+                    freeze = FreezeDetector(after_s=1.0)
+                    last_reopen = time.monotonic()
+                    continue
                 try:
                     protocol.send_frame(conn, encode(cv2, frame, cc.jpeg_quality))
                 except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError,

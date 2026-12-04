@@ -106,6 +106,28 @@ class Convergence(unittest.TestCase):
         self.assertLess(np.max(np.hypot(errs[:, 0], errs[:, 1])), 60.0)
 
 
+class Freeze(unittest.TestCase):
+    def test_identical_frames_are_flagged_live_ones_are_not(self):
+        from iris.vision.sources import FreezeDetector
+        rng = np.random.default_rng(0)
+        f = FreezeDetector(after_s=0.7)
+        live = [f.update(rng.integers(0, 255, (480, 640, 3), dtype=np.uint8), i / 17) for i in range(40)]
+        self.assertFalse(any(live))
+        still = rng.integers(0, 255, (480, 640, 3), dtype=np.uint8)
+        frozen = [f.update(still.copy(), 3 + i / 17) for i in range(20)]
+        self.assertFalse(frozen[5])        # 0.3 s: not yet
+        self.assertTrue(frozen[-1])        # > 0.7 s identical: frozen
+        self.assertFalse(f.update(rng.integers(0, 255, (480, 640, 3), dtype=np.uint8), 5.0))
+
+    def test_frozen_picture_makes_follow_hold(self):
+        # eye_follow passes no hand while frozen; the servo must brake and hold.
+        hist = PosHistory()
+        hist.add(0.0, [0, 0, 0, 0])
+        s = EyeServo(EyeModel(J_TRUE, [0, 1, 3], AIM, (640, 480)), [(-90, 90)] * 4, [0, 0, 0, 0])
+        self.assertEqual(s.update((500, 300), 0.0, hist).kind, "target")
+        self.assertEqual(s.update(None, 1.0, hist).kind, "hold")
+
+
 class JointChoice(unittest.TestCase):
     # Ali's measured calibration (2026-12-04): pair and j4 both move the picture
     # up/down, j3 is the strong left/right joint, j0 a weak left/right one.

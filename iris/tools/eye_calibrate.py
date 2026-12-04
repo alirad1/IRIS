@@ -29,7 +29,7 @@ from iris import pihost
 from iris.config import JOINT_NAMES
 from iris.eye.servo_logic import DEFAULT_EYE_PATH, EyeModel, fit_jacobian
 from iris.tools.motor_client import connect_checked, stationary
-from iris.vision.sources import LatestFrame, TcpJpegSource
+from iris.vision.sources import FreezeDetector, LatestFrame, TcpJpegSource
 
 STEPS = (1.0, 2.0, 5.0, 10.0)
 PANEL_W = 320
@@ -61,6 +61,7 @@ def main(argv=None) -> int:
     cv2.setMouseCallback(WIN, lambda ev, x, y, *_: pending.append((x, y))
                          if ev == cv2.EVENT_LBUTTONDOWN else None)
     sel, step_i, clear_armed, quit_armed, seq = 0, 2, False, False, 0
+    freeze = FreezeDetector()
 
     def refit():
         nonlocal fit, fit_msg
@@ -72,7 +73,8 @@ def main(argv=None) -> int:
 
     try:
         while True:
-            frame, _, seq = cam.get(seq)
+            frame, t_frame, seq = cam.get(seq)
+            frozen = freeze.update(frame, t_frame)
             h, w = frame.shape[:2]
             reply = motor.target(goal)
             if reply is not None:
@@ -81,6 +83,9 @@ def main(argv=None) -> int:
 
             for (x, y) in pending:
                 if x >= w:
+                    continue
+                if frozen:
+                    msg = "camera picture is frozen: click not recorded"
                     continue
                 if moving or reply is None:
                     msg = "wait until the arm has stopped, then click"
@@ -173,7 +178,10 @@ def main(argv=None) -> int:
                 y += 19
 
             put("CAMERA CALIBRATION", CYAN, 0.6)
-            put("MOVING" if moving else "still: click the mark", YELLOW if moving else GREEN)
+            if frozen:
+                put("CAMERA FROZEN - clicks ignored", RED)
+            else:
+                put("MOVING" if moving else "still: click the mark", YELLOW if moving else GREEN)
             if reply is None:
                 put(motor.error or "motor service not answering", RED)
             for i, n in enumerate(JOINT_NAMES):

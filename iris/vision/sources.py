@@ -53,6 +53,27 @@ class OpenCVSource:
         self._cap.release()
 
 
+class FreezeDetector:
+    """True once the picture has been exactly identical for `after_s` seconds.
+
+    A live camera always has some sensor noise, so identical frames mean the
+    camera (or its reader) has frozen and is repeating an old picture."""
+
+    def __init__(self, after_s: float = 0.7) -> None:
+        self.after_s = after_s
+        self._sig = None
+        self._since = None
+
+    def update(self, frame, t: float) -> bool:
+        import zlib
+
+        sig = zlib.crc32(np.ascontiguousarray(frame[::8, ::8]).tobytes())
+        if sig != self._sig:
+            self._sig, self._since = sig, t
+            return False
+        return t - self._since >= self.after_s
+
+
 class LatestFrame:
     """Reads a source in a background thread and keeps only the newest frame, so
     a slow consumer never works on stale, buffered frames.

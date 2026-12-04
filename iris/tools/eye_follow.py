@@ -30,11 +30,12 @@ from iris.eye.servo_logic import DEFAULT_EYE_PATH, EyeModel, EyeServo, PosHistor
 from iris.tools.motor_client import connect_checked, stationary
 from iris.vision.filters import OneEuro
 from iris.vision.hand import HandTracker
-from iris.vision.sources import LatestFrame, TcpJpegSource
+from iris.vision.sources import FreezeDetector, LatestFrame, TcpJpegSource
 
 WIN = "IRIS follow (space pause, h home, q quit)"
 COLORS = {"TRACKING": (80, 220, 80), "CENTERED": (230, 200, 60), "AT LIMIT": (0, 165, 255),
-          "LOST": (60, 60, 230), "PAUSED": (200, 200, 200), "HOMING": (200, 200, 200)}
+          "LOST": (60, 60, 230), "PAUSED": (200, 200, 200), "HOMING": (200, 200, 200),
+          "CAMERA FROZEN": (60, 60, 230)}
 
 
 def parse_joints(text):
@@ -139,6 +140,7 @@ def main(argv=None) -> int:
     t0 = time.monotonic()
     seq, n, counts, paused, msg = 0, 0, {}, False, ""
     homing = None  # goal while the h key is taking the arm home
+    freeze = FreezeDetector()  # a frozen picture must never be steered on
     print(("PREVIEW: no motor commands. " if args.preview else "")
           + f"Steering with {', '.join(JOINT_NAMES[i] for i in use)}"
           + (f"; holding {', '.join(JOINT_NAMES[i] for i in fixed)} at home" if fixed else "")
@@ -146,11 +148,15 @@ def main(argv=None) -> int:
     try:
         while True:
             frame, t_frame, seq = cam.get(seq)
-            hand = tracker.detect(frame, int((t_frame - t0) * 1000))
+            frozen = freeze.update(frame, t_frame)
+            # Frozen picture = no information: treat it like a lost hand (brake, hold).
+            hand = None if frozen else tracker.detect(frame, int((t_frame - t0) * 1000))
             p = filt(hand.point_px, t_frame) if hand else None
             if hand is None:
                 filt.reset()
             d = servo.update(p, t_frame, hist)
+            if frozen and homing is None:
+                d.state = "CAMERA FROZEN"
             if homing is not None:
                 d.kind, d.targets, d.state = "target", list(homing), "HOMING"
             counts[d.state] = counts.get(d.state, 0) + 1
