@@ -15,7 +15,7 @@
     "max_accel_dps2": 40
   },
   "calibration": {
-    "max_speed_dps": 5,
+    "max_speed_dps": 15,
     "max_step_deg": 3
   },
   "camera": {

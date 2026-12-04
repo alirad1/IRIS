@@ -2,7 +2,8 @@
 
     cd ~/IRIS && ~/iris-servo-venv/bin/python -m iris.tools.calibrate
 
-It starts the motor service in calibration mode (max 3 deg per step, 5 deg/s),
+It starts the motor service in calibration mode (target never more than 3 deg
+ahead of the joint, 15 deg/s: a 10 deg step takes about 1 s),
 lets you jog with single keys, mark each joint's ends and home, and saves to
 config/iris.json. On quit it stops the service and the servos go limp.
 
@@ -41,6 +42,7 @@ HELP = """\
          d or ->   move picked joint +step      a or <-   move it -step
          w or up   bigger step                  s or down smaller step
          [         mark one end here            ]         mark the other end here
+         n         go to the saved MIN          x         go to the saved MAX
          z         set HOME (zero) here         h         walk all joints to home
          S         save to config               q         quit (servos go limp)
          ANY KEY while moving = stop right there"""
@@ -168,6 +170,13 @@ class Calibrator:
             elif k == "h":
                 self._go(list(self.home))
                 self.msg = "all joints at home"
+            elif k in ("n", "x"):
+                which = "min" if k == "n" else "max"
+                target = float(self.raw["joints"][name][which])
+                goal = list(self.st["pos"])
+                goal[self.sel] = target
+                self._go(goal)
+                self.msg = f"{name} at its saved {which} {target:+.1f}. Fine-tune with a / d."
             elif k == "S":
                 self.msg = self.save()
             elif k == "q":
@@ -218,7 +227,7 @@ class Calibrator:
 
     def screen(self) -> str:
         new = self.proposed()
-        rows = ["IRIS calibration   (calibration mode: max 3 deg per step, 5 deg/s)", "",
+        rows = [f"IRIS calibration   (calibration mode, {self.cfg.calibration.max_speed_dps:g} deg/s)", "",
                 "     joint   angle    home   end [    end ]      ->  saved min .. max   servo"]
         for i, name in enumerate(JOINT_NAMES):
             j = new["joints"][name]

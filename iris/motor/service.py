@@ -155,7 +155,7 @@ def main(argv: Optional[list] = None) -> int:
     home = {j.name: j.home for j in cfg.joints}
     print(f"IRIS motor service, mode={mode}, UDP {cfg.motor.udp_bind}:{cfg.motor.udp_port}")
     print(f"limits: " + ", ".join(f"{j.name}=[{j.min}, {j.max}]" for j in cfg.joints))
-    print(f"speed {cfg.motor.max_speed_dps if not args.calibrate else min(cfg.motor.max_speed_dps, cfg.calibration.max_speed_dps)} deg/s, "
+    print(f"speed {cfg.calibration.max_speed_dps if args.calibrate else cfg.motor.max_speed_dps} deg/s, "
           f"timeout {cfg.motor.timeout_s} s")
 
     if args.dry_run:

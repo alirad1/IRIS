@@ -203,7 +203,9 @@ class Clamping(unittest.TestCase):
 
     def test_calibrate_mode_speed_capped(self):
         svc, _ = service(wide_cfg(speed=30), calibrate=True)
-        self.assertLessEqual(svc.controller.max_speed, 5.0)
+        from iris.config import CAL_MAX_SPEED_CAP_DPS
+        self.assertLessEqual(svc.controller.max_speed, CAL_MAX_SPEED_CAP_DPS)
+        self.assertEqual(svc.controller.max_step, 3.0)
 
 
 class RateLimit(unittest.TestCase):

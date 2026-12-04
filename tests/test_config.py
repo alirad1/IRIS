@@ -58,7 +58,7 @@ class ConfigTests(unittest.TestCase):
         d["calibration"]["max_step_deg"] = 5
         bad(d)
         d = copy.deepcopy(BASE)
-        d["calibration"]["max_speed_dps"] = 10
+        d["calibration"]["max_speed_dps"] = 20
         bad(d)
 
     def test_unknown_and_missing_keys(self):

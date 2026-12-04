@@ -114,7 +114,7 @@ class MotionController:
         if calibrate:
             # Physical servo range, but tiny steps and slow speed.
             self.limits = [physical_envelope(j) for j in cfg.joints]
-            self.max_speed = min(cfg.motor.max_speed_dps, cfg.calibration.max_speed_dps)
+            self.max_speed = cfg.calibration.max_speed_dps  # its own cap, may exceed normal mode
             self.max_step: Optional[float] = cfg.calibration.max_step_deg
         else:
             self.limits = [(j.min, j.max) for j in cfg.joints]

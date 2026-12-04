@@ -10,3 +10,6 @@ models/*.task
 config/calibration_session.json
 config/*.bak
 config/*.tmp
+
+# Poster and presentation material: kept local, not in the public repo
+poster/
