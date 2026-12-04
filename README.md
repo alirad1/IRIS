@@ -76,7 +76,6 @@ It opens **OFF**: the hand is tracked and drawn, but the arm doesn't move.
 |---|---|
 | space | ON / OFF. OFF brakes and holds |
 | h | OFF, and the arm goes home |
-| f | Fullscreen on / off |
 | q | Quit. The arm holds |
 
 The top bar says what it's doing: Following, Centred (holding), At a joint limit, No hand (holding), Camera frozen (holding), Going home, Off.

@@ -51,7 +51,7 @@ The pair rule is the most important rule in this project. CH1 and CH2 are one jo
   - Deadband hysteresis: it starts correcting at 35 px and stops at 12 px.
   - Defaults: steer with `--joints j0,pair,j4`, j3 moved to home and held, `--weights j4=3` (pair does most of the up/down).
   - Hand lost or camera frozen: brake and hold.
-  - It starts OFF (hand drawn, arm holds) until space; `--start-on` skips that. Keys: space on/off, `h` off + home, `f` fullscreen, `q` quits.
+  - It starts OFF (hand drawn, arm holds) until space; `--start-on` skips that. Keys: space on/off, `h` off + home, `q` quits. No fullscreen key (it stretched on Windows and left a gap on the Mac); the window resizes/maximizes keeping its aspect ratio.
   - The window is resizable and drawn at 2x (`draw_overlay`) so it reads on a projector.
   - Ali tested it on 2026-12-04: "looks good".
 - **PC, `iris.tools.track_view`:** just the camera view with hand tracking.

@@ -2,13 +2,15 @@
 
     python -m iris.tools.eye_follow --host <Pi IP> --preview   # shows what it would do, sends nothing
     python -m iris.tools.eye_follow --host <Pi IP>             # moves the arm
+    python -m iris.tools.eye_follow --source 0                 # own webcam, no Pi, nothing moves
 
 Needs the Pi running the camera streamer and the motor service in normal mode
 (bash ~/IRIS/scripts/run_pi.sh) and config/eye.json from eye_calibrate.
 
 It starts OFF: the hand is tracked and drawn, but the arm doesn't follow until
 you press space. Keys: space = on/off (off brakes and holds), h = off and go
-home, f = fullscreen, q = quit (arm holds). The aim point is the centre of the picture.
+home, q = quit (arm holds). The window can be resized or maximized; the picture
+keeps its shape. The aim point is the centre of the picture.
 
 Steering joints: --joints (default j0,pair,j4). Joints not listed are moved to
 their home at start and held there (j3 by default). --weights makes a joint do
@@ -20,6 +22,7 @@ from __future__ import annotations
 import argparse
 import sys
 import time
+from collections import deque
 
 import cv2
 import numpy as np
@@ -31,91 +34,62 @@ from iris.eye.servo_logic import DEFAULT_EYE_PATH, EyeModel, EyeServo, PosHistor
 from iris.tools.motor_client import connect_checked, stationary
 from iris.vision.filters import OneEuro
 from iris.vision.hand import HandTracker
-from iris.vision.sources import FreezeDetector, LatestFrame, TcpJpegSource
+from iris.vision.sources import FreezeDetector, LatestFrame, OpenCVSource, TcpJpegSource
 
-WIN = "IRIS"
-SCALE = 2  # draw on a 2x picture so the text stays sharp on a big screen or projector
+WIN = "IRIS   [space] on/off   [h] home   [q] quit"
+SCALE = 2  # draw on a 2x picture so the text stays sharp on a big screen
 
-# Colours are BGR. Dark teal like surgical drapes for the bars, warm white like
-# the surgical light for the aim ring.
-DRAPE = (58, 59, 15)
-LIGHT = (163, 227, 255)
-FOLLOW = (141, 211, 95)
-WARN = (71, 179, 255)
-STOP = (107, 107, 255)
-QUIET = (222, 222, 216)
-LANDMARK = (214, 224, 127)
-FONT = cv2.FONT_HERSHEY_DUPLEX
-
-# Controller state -> (words shown, colour). The words always say the state, so
-# colour is never the only cue.
-SHOWN = {"TRACKING": ("Following", FOLLOW), "CENTERED": ("Centred, holding", LIGHT),
-         "AT LIMIT": ("At a joint limit", WARN), "LOST": ("No hand, holding", STOP),
-         "PAUSED": ("Off", QUIET), "HOMING": ("Going home", QUIET),
-         "CAMERA FROZEN": ("Camera frozen, holding", STOP)}
-KEYS = "space  on/off      h  home      f  fullscreen      q  quit"
-
-
-def _text(img, txt, org, scale, color, thick=1):
-    cv2.putText(img, txt, org, FONT, scale, color, thick, cv2.LINE_AA)
-
-
-def _plate(img, x0, y0, x1, y1, alpha=0.78):
-    """Dark see-through plate, so text reads on any picture."""
-    roi = img[y0:y1, x0:x1]
-    roi[:] = (roi * (1 - alpha) + np.array(DRAPE) * alpha).astype(np.uint8)
+# BGR
+YELLOW = (0, 220, 255)
+GREEN = (80, 220, 80)
+RED = (60, 60, 230)
+GREY = (170, 170, 170)
+FONT = cv2.FONT_HERSHEY_SIMPLEX
 
 
 def draw_overlay(frame, state, aim_px, outer_px, hand_landmarks=None, point=None,
-                 targets=None, msg="", preview=False, off=False):
-    """The picture shown to the audience. Returns a new 2x image; frame is untouched."""
+                 fps=0.0, msg="", preview=False, off=False):
+    """The picture shown on screen. Returns a new 2x image; frame is untouched."""
     S = SCALE
     v = cv2.resize(frame, None, fx=S, fy=S, interpolation=cv2.INTER_LINEAR)
-    h, w = v.shape[:2]
-    words, col = SHOWN.get(state, (state.capitalize(), QUIET))
     ax, ay = int(aim_px[0] * S), int(aim_px[1] * S)
 
-    # Where the light would land: a warm ring, brighter while following.
-    ring = LIGHT if not off else QUIET
-    cv2.circle(v, (ax, ay), int(outer_px * S), ring, 2 if not off else 1, cv2.LINE_AA)
-    cv2.circle(v, (ax, ay), 5, ring, -1, cv2.LINE_AA)
+    # Aim point: where the light points.
+    cv2.circle(v, (ax, ay), int(outer_px * S), GREY, 1, cv2.LINE_AA)
+    cv2.drawMarker(v, (ax, ay), GREY if off else GREEN, cv2.MARKER_CROSS, 24, 1, cv2.LINE_AA)
 
     if hand_landmarks is not None:
         for x, y in hand_landmarks:
-            cv2.circle(v, (int(x * S), int(y * S)), 4, LANDMARK, -1, cv2.LINE_AA)
+            cv2.circle(v, (int(x * S), int(y * S)), 3, YELLOW, -1, cv2.LINE_AA)
     if point is not None:
         px, py = int(point[0] * S), int(point[1] * S)
         if not off:
-            cv2.line(v, (ax, ay), (px, py), col, 2, cv2.LINE_AA)
-        cv2.circle(v, (px, py), 18, col, 3, cv2.LINE_AA)
+            cv2.line(v, (ax, ay), (px, py), GREEN, 1, cv2.LINE_AA)
+        cv2.circle(v, (px, py), 14, GREEN, 2, cv2.LINE_AA)
 
-    # Top bar: state dot + words, and any motor error on the right.
-    _plate(v, 0, 0, w, 64, alpha=0.88)
-    cv2.circle(v, (34, 32), 11, col, -1, cv2.LINE_AA)
-    _text(v, words + ("   (preview, arm not moving)" if preview else ""), (58, 44), 1.1, col, 2)
+    lines = [(f"{fps:4.1f} fps", YELLOW),
+             (("OFF" if off and state == "PAUSED" else state) + ("  [preview]" if preview else ""),
+              YELLOW)]
     if msg:
-        m = msg[:48]
-        (tw, _), _ = cv2.getTextSize(m, FONT, 0.7, 1)
-        _text(v, m, (w - tw - 20, 42), 0.7, STOP, 1)
-
-    # Bottom bar: keys, and the joint goals for whoever is driving.
-    _plate(v, 0, h - 48, w, h, alpha=0.88)
-    _text(v, KEYS, (24, h - 17), 0.7, QUIET, 1)
-    if targets is not None:
-        tx = "  ".join(f"{nm} {x:+.1f}" for nm, x in zip(JOINT_NAMES, targets))
-        (tw, _), _ = cv2.getTextSize(tx, FONT, 0.6, 1)
-        _text(v, tx, (w - tw - 20, h - 18), 0.6, (170, 175, 170), 1)
-
-    if off and state == "PAUSED":
-        line1, line2 = "Off", "Press space to start following"
-        (w1, h1), _ = cv2.getTextSize(line1, FONT, 3.0, 4)
-        (w2, _), _ = cv2.getTextSize(line2, FONT, 1.0, 2)
-        pw = max(w1, w2) + 80
-        x0, y0 = (w - pw) // 2, h - 48 - 170 - 30  # low, so the middle stays clear
-        _plate(v, x0, y0, x0 + pw, y0 + 170)
-        _text(v, line1, ((w - w1) // 2, y0 + 20 + h1), 3.0, QUIET, 4)
-        _text(v, line2, ((w - w2) // 2, y0 + 140), 1.0, LIGHT, 2)
+        lines.append((msg[:60], RED))
+    for i, (txt, col) in enumerate(lines):
+        cv2.putText(v, txt, (12, 28 + 26 * i), FONT, 0.6, col, 1, cv2.LINE_AA)
     return v
+
+
+def fit_to_window(img, win_w, win_h):
+    """Pad with black so the picture has the window's shape; the window then scales
+    it without stretching (some OpenCV backends ignore WINDOW_KEEPRATIO)."""
+    if win_w <= 0 or win_h <= 0:
+        return img
+    h, w = img.shape[:2]
+    if win_w * h > w * win_h:      # window wider than the picture
+        pad = int(round(h * win_w / win_h)) - w
+        return cv2.copyMakeBorder(img, 0, 0, pad // 2, pad - pad // 2, cv2.BORDER_CONSTANT)
+    if win_w * h < w * win_h:      # window taller
+        pad = int(round(w * win_h / win_w)) - h
+        return cv2.copyMakeBorder(img, pad // 2, pad - pad // 2, 0, 0, cv2.BORDER_CONSTANT)
+    return img
 
 
 def parse_joints(text):
@@ -158,6 +132,8 @@ def main(argv=None) -> int:
     ap.add_argument("--motor-host", help="motor service address (default: --host)")
     ap.add_argument("--eye", default=str(DEFAULT_EYE_PATH))
     ap.add_argument("--preview", action="store_true", help="never send motor commands")
+    ap.add_argument("--source", help="local webcam index or video file instead of the Pi "
+                                     "(implies --preview)")
     ap.add_argument("--gain", type=float, default=0.7, help="0.2-1.0 (default 0.7)")
     ap.add_argument("--deadband", type=float, default=35.0,
                     help="px from the aim point before it starts correcting (default 35)")
@@ -175,7 +151,9 @@ def main(argv=None) -> int:
         return 2
 
     cfg = config_mod.load()
-    host = pihost.resolve(args.host)
+    if args.source is not None:
+        args.preview = True
+    host = None if args.source is not None else pihost.resolve(args.host)
     try:
         model = EyeModel.load(args.eye, expect_config=config_mod.fingerprint())
     except ValueError as e:
@@ -217,7 +195,8 @@ def main(argv=None) -> int:
     hist.add(time.monotonic(), start)
     filt = OneEuro()
 
-    cam = LatestFrame(TcpJpegSource(host, cfg.camera.tcp_port))
+    cam = LatestFrame(OpenCVSource(args.source) if args.source is not None
+                      else TcpJpegSource(host, cfg.camera.tcp_port))
     tracker = HandTracker()
     t0 = time.monotonic()
     seq, n, counts, msg = 0, 0, {}, ""
@@ -226,7 +205,7 @@ def main(argv=None) -> int:
         servo.pause(True)
         if motor is not None:
             motor.hold()
-    fullscreen = False
+    times = deque(maxlen=30)
     if not args.no_window:
         cv2.namedWindow(WIN, cv2.WINDOW_NORMAL | cv2.WINDOW_KEEPRATIO)
         cv2.resizeWindow(WIN, 1280, 960)
@@ -236,7 +215,7 @@ def main(argv=None) -> int:
           + f"Steering with {', '.join(JOINT_NAMES[i] for i in use)}"
           + (f"; holding {', '.join(JOINT_NAMES[i] for i in fixed)} at home" if fixed else "")
           + ". Starts " + ("ON" if args.start_on else "OFF: press space to follow")
-          + ". f = fullscreen.", flush=True)
+          + ".", flush=True)
     try:
         while True:
             frame, t_frame, seq = cam.get(seq)
@@ -270,9 +249,16 @@ def main(argv=None) -> int:
             n += 1
 
             if not args.no_window:
+                times.append(t_frame)
+                fps = (len(times) - 1) / (times[-1] - times[0]) if len(times) > 1 else 0.0
                 v = draw_overlay(frame, d.state, model.aim_px, servo.outer_px,
                                  hand.landmarks_px if hand is not None else None, p,
-                                 d.targets, msg, args.preview, off=paused and homing is None)
+                                 fps, msg, args.preview, off=paused and homing is None)
+                try:
+                    _, _, ww, wh = cv2.getWindowImageRect(WIN)
+                    v = fit_to_window(v, ww, wh)
+                except cv2.error:
+                    pass
                 cv2.imshow(WIN, v)
                 k = cv2.waitKey(1) & 0xFF
                 if k == ord("q"):
@@ -283,10 +269,6 @@ def main(argv=None) -> int:
                     pd = servo.pause(paused, hist.at(float("inf")))
                     if motor is not None and pd.kind == "hold":
                         motor.hold()
-                if k == ord("f"):
-                    fullscreen = not fullscreen
-                    cv2.setWindowProperty(WIN, cv2.WND_PROP_FULLSCREEN,
-                                          cv2.WINDOW_FULLSCREEN if fullscreen else cv2.WINDOW_NORMAL)
                 if k == ord("h"):
                     paused = True
                     servo.pause(True)
