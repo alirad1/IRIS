@@ -121,14 +121,18 @@ class EyeModel:
 
 
 def solve_step(J: np.ndarray, use: Sequence[int], err_px: Sequence[float],
-               damping: float = 0.05) -> np.ndarray:
+               damping: float = 0.05, weights: Optional[Sequence[float]] = None) -> np.ndarray:
     """Joint move (degrees, all 4) that moves the picture by -err_px, using only
-    the joints in `use`. Damped least squares, so a weak or redundant joint
-    never gets a huge command."""
-    Ju = J[:, list(use)]
-    JJt = Ju @ Ju.T
-    lam2 = damping * max(float(np.trace(JJt)) / 2.0, 1e-9)
-    dq_u = Ju.T @ np.linalg.solve(JJt + lam2 * np.eye(2), -np.asarray(err_px, dtype=float))
+    the joints in `use`. Weighted, damped least squares: a joint with a higher
+    weight is "more expensive" and does less of the work when another joint can
+    do the same thing; damping keeps a weak joint from getting a huge command."""
+    use = list(use)
+    Ju = J[:, use]
+    w = np.ones(len(use)) if weights is None else np.asarray([weights[i] for i in use], float)
+    Winv = np.diag(1.0 / w)
+    JWJ = Ju @ Winv @ Ju.T
+    lam2 = damping * max(float(np.trace(JWJ)) / 2.0, 1e-9)
+    dq_u = Winv @ Ju.T @ np.linalg.solve(JWJ + lam2 * np.eye(2), -np.asarray(err_px, dtype=float))
     dq = np.zeros(J.shape[1])
     dq[list(use)] = dq_u
     return dq
@@ -173,20 +177,33 @@ class EyeServo:
                  start_pos: Sequence[float], gain: float = 0.7,
                  inner_px: float = 12.0, outer_px: float = 35.0,
                  latency_s: float = 0.15, max_step_deg: float = 10.0,
-                 lost_grace_s: float = 0.4) -> None:
+                 lost_grace_s: float = 0.4, use: Optional[Sequence[int]] = None,
+                 weights: Optional[Sequence[float]] = None,
+                 fixed: Optional[dict] = None) -> None:
+        """use: joints to steer with (default: the calibrated ones). weights: per
+        joint (4 values), higher = used less. fixed: {joint index: angle} for
+        joints that never steer and are always held at that angle (e.g. home)."""
         self.m = model
+        self.use = list(model.use if use is None else use)
+        self.weights = None if weights is None else list(weights)
+        self.fixed = dict(fixed or {})
         self.limits = list(limits)
         self.gain = gain
         self.inner_px, self.outer_px = inner_px, outer_px
         self.latency_s = latency_s
         self.max_step_deg = max_step_deg
         self.lost_grace_s = lost_grace_s
-        self.goal = list(start_pos)
+        self.goal = self._pin(list(start_pos))
         self.correcting = False
         self.last_seen: Optional[float] = None
         self.holding = True
         self.paused = False
         self.at_limit = False
+
+    def _pin(self, goal: List[float]) -> List[float]:
+        for i, v in self.fixed.items():
+            goal[i] = v
+        return goal
 
     def pause(self, paused: bool, pos: Optional[Sequence[float]] = None) -> EyeDecision:
         self.paused = paused
@@ -194,7 +211,7 @@ class EyeServo:
             self.holding, self.correcting = True, False
             return EyeDecision("hold", state="PAUSED")
         if pos is not None:
-            self.goal = list(pos)
+            self.goal = self._pin(list(pos))
         return EyeDecision("none", state="LOST")
 
     def update(self, hand_px: Optional[Sequence[float]], t_frame: float,
@@ -214,7 +231,7 @@ class EyeServo:
             # Resume from wherever the arm actually is now.
             now_pos = history.at(float("inf"))
             if now_pos is not None:
-                self.goal = now_pos
+                self.goal = self._pin(now_pos)
             self.holding = False
         self.last_seen = t_frame
         ex, ey = hand_px[0] - self.m.aim_px[0], hand_px[1] - self.m.aim_px[1]
@@ -226,13 +243,13 @@ class EyeServo:
 
         if self.correcting:
             q_frame = history.at(t_frame - self.latency_s) or self.goal
-            dq = self.gain * solve_step(self.m.J, self.m.use, (ex, ey))
+            dq = self.gain * solve_step(self.m.J, self.use, (ex, ey), weights=self.weights)
             n = float(np.max(np.abs(dq))) if dq.size else 0.0
             if n > self.max_step_deg:
                 dq *= self.max_step_deg / n
             goal = list(self.goal)
             self.at_limit = False
-            for i in self.m.use:
+            for i in self.use:
                 g = q_frame[i] + dq[i]
                 lo, hi = self.limits[i]
                 if g < lo or g > hi:

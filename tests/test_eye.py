@@ -106,6 +106,46 @@ class Convergence(unittest.TestCase):
         self.assertLess(np.max(np.hypot(errs[:, 0], errs[:, 1])), 60.0)
 
 
+class JointChoice(unittest.TestCase):
+    # Ali's measured calibration (2026-12-04): pair and j4 both move the picture
+    # up/down, j3 is the strong left/right joint, j0 a weak left/right one.
+    J_ALI = np.array([[1.626, 0.132, -4.358, -0.215],
+                      [-0.128, -4.784, 0.43, -4.123]])
+
+    def test_weight_shifts_work_from_j4_to_pair(self):
+        even = solve_step(self.J_ALI, [0, 1, 3], (0.0, 60.0))
+        heavy = solve_step(self.J_ALI, [0, 1, 3], (0.0, 60.0), weights=[1, 1, 1, 3])
+        self.assertLess(abs(heavy[3]), abs(even[3]) / 2)   # j4 does much less
+        self.assertGreater(abs(heavy[1]), abs(even[1]))    # pair picks it up
+        np.testing.assert_allclose(self.J_ALI @ heavy, [0, -60], atol=6)  # same result
+
+    def test_fixed_joint_is_held(self):
+        hist = PosHistory()
+        hist.add(0.0, [10, 5, 68.7, -100])
+        s = EyeServo(EyeModel(self.J_ALI, [0, 1, 2, 3], AIM, (640, 480)),
+                     [(-130, 130)] * 4, [10, 5, 68.7, -100], use=[0, 1, 3],
+                     weights=[1, 1, 1, 3], fixed={2: 0.0})
+        self.assertEqual(s.goal[2], 0.0)                   # j3 sent home from the start
+        d = s.update((520, 400), 0.0, hist)
+        self.assertEqual(d.targets[2], 0.0)
+        s.pause(True)
+        s.pause(False, [12, 6, 50, -101])
+        self.assertEqual(s.goal[2], 0.0)                   # still held after resume
+
+    def test_centres_with_real_numbers_without_j3(self):
+        global J_TRUE
+        saved = J_TRUE
+        J_TRUE = self.J_ALI
+        try:
+            errs, states, ctl = simulate(self.J_ALI, use=(0, 1, 3))
+        finally:
+            J_TRUE = saved
+        e = np.hypot(errs[:, 0], errs[:, 1])
+        self.assertLess(e[-1], 35.0)
+        d0 = errs[0] / np.linalg.norm(errs[0])
+        self.assertGreater((errs @ d0).min(), -35.0)       # no big overshoot
+
+
 class Pieces(unittest.TestCase):
     def test_solve_step_moves_picture_by_minus_error(self):
         dq = solve_step(J_TRUE, [0, 1, 3], (60.0, -30.0), damping=1e-6)
